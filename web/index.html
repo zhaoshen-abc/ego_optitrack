@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ego 手部操作数据采集系统</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">EGO</span><span class="brand-sub">数据采集</span></div>
+    <nav class="nav">
+      <button class="nav-item active" data-page="capture">采集</button>
+      <button class="nav-item" data-page="tasks">任务</button>
+      <button class="nav-item" data-page="data">数据</button>
+      <button class="nav-item" data-page="settings">设置</button>
+    </nav>
+    <div class="side-foot">
+      <span id="dev-dot" class="dot"></span>
+      <div>
+        <div id="dev-title" class="side-title">连接中…</div>
+        <div id="dev-sub" class="side-sub">等待服务</div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- 采集 -->
+    <section id="page-capture" class="page active">
+      <header class="page-head">
+        <div>
+          <h1>采集</h1>
+          <p class="sub">头环 RGB · 手部 GT · 头手位姿同步录制</p>
+        </div>
+        <div class="head-right">
+          <span id="rec-session" class="session-tag hidden"></span>
+          <div id="rec-badge" class="badge idle">待机</div>
+        </div>
+      </header>
+
+      <div class="setup">
+        <label>采集任务<select id="cap-task"></select></label>
+        <label>采集人员<input id="cap-operator" placeholder="姓名 / 工号"></label>
+        <label>受试者<input id="cap-subject" placeholder="受试者编号"></label>
+        <label>设备编号<input id="cap-device" placeholder="EGO-4B-01"></label>
+      </div>
+
+      <div class="capture-body">
+        <div class="capture-left">
+          <div id="rec-preview-note" class="rec-note hidden">
+            <span class="rec-note-dot"></span>
+            <div>
+              <strong>录制中：四目实时预览已暂停</strong>
+              <div class="rec-note-sub">画面会停留在最后一帧，但四路视频仍在完整写入本地。
+                暂停实时传输是为了降低通信传输压力、避免抢占带宽影响录制稳定性；结束录制后会自动恢复。</div>
+            </div>
+          </div>
+          <div class="cam-wrap">
+            <div id="cam-grid" class="cam-grid"></div>
+            <div id="cam-frozen" class="cam-frozen hidden"><span>录制中 · 实时预览已暂停</span></div>
+          </div>
+          <div class="mocap-panel">
+            <div class="mocap-head">
+              <span class="panel-title">刚体 / 手部位姿预览</span>
+              <span id="mocap-hz" class="session-tag">—</span>
+              <button id="mocap-reset" class="btn small">重置视角</button>
+            </div>
+            <div class="mocap-stage">
+              <canvas id="mocap-canvas"></canvas>
+              <span class="mocap-hint">左键拖动旋转 · 滚轮缩放</span>
+              <span class="mocap-empty" id="mocap-empty">等待动捕数据…</span>
+            </div>
+            <div id="mocap-list" class="mocap-list"><div class="empty">等待刚体/手部数据</div></div>
+          </div>
+        </div>
+        <aside class="rec-panel">
+          <div class="timer" id="rec-timer">00:00</div>
+          <div class="timer-sub" id="rec-timer-sub">未开始</div>
+          <div class="task-brief" id="task-brief"><span class="empty">未选择采集任务</span></div>
+
+          <div class="panel-title">采集检查</div>
+          <dl class="checks">
+            <div><dt>手部出镜</dt><dd id="c-hand">—</dd></div>
+            <div><dt>Marker</dt><dd id="c-marker">—</dd></div>
+            <div><dt>位姿数据</dt><dd id="c-pose">—</dd></div>
+            <div><dt>头环视频</dt><dd id="c-video">—</dd></div>
+            <div><dt>时间同步</dt><dd id="c-sync">—</dd></div>
+          </dl>
+
+          <div class="panel-title">实时告警</div>
+          <div id="alerts" class="alerts"><div class="empty">暂无异常</div></div>
+        </aside>
+      </div>
+
+      <div class="actions">
+        <button id="btn-start" class="btn primary">开始录制</button>
+        <button id="btn-pause" class="btn hidden">暂停</button>
+        <button id="btn-resume" class="btn hidden">继续</button>
+        <button id="btn-stop" class="btn danger hidden">结束录制</button>
+        <span class="hint" id="cap-hint"></span>
+      </div>
+    </section>
+
+    <!-- 任务 -->
+    <section id="page-tasks" class="page">
+      <header class="page-head">
+        <div><h1>采集任务</h1><p class="sub">创建、审批与执行进度</p></div>
+        <button id="btn-new-task" class="btn primary">新建任务</button>
+      </header>
+      <div id="task-list" class="task-list"></div>
+    </section>
+
+    <!-- 数据 -->
+    <section id="page-data" class="page">
+      <header class="page-head">
+        <div><h1>数据</h1><p class="sub">查询、回放、质检与导出</p></div>
+        <button id="btn-refresh-data" class="btn">刷新</button>
+      </header>
+      <div class="filters">
+        <label>任务<select id="f-task"></select></label>
+        <label>人员<input id="f-operator" placeholder="全部"></label>
+        <label>日期<input id="f-date" type="date"></label>
+        <label>设备<input id="f-device" placeholder="全部"></label>
+        <label>质检
+          <select id="f-quality">
+            <option value="">全部</option>
+            <option value="pass">通过</option>
+            <option value="warn">警告</option>
+            <option value="fail">不通过</option>
+          </select>
+        </label>
+        <label>复核
+          <select id="f-review">
+            <option value="">全部</option>
+            <option value="unchecked">未检查</option>
+            <option value="valid">有效</option>
+            <option value="invalid">无效</option>
+            <option value="redo">需重采</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr>
+            <th>Session</th><th>任务</th><th>人员</th><th>开始时间</th>
+            <th>时长</th><th>质检</th><th>复核</th><th></th>
+          </tr></thead>
+          <tbody id="session-rows"></tbody>
+        </table>
+        <div id="session-empty" class="empty hidden">暂无数据</div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="page-settings" class="page">
+      <header class="page-head">
+        <div><h1>设置</h1><p class="sub">设备、刚体绑定与标定</p></div>
+      </header>
+      <div class="settings-grid">
+        <div class="card">
+          <div class="card-title">设备状态</div>
+          <dl class="kv">
+            <dt>动捕</dt><dd id="s-mocap">—</dd>
+            <dt>头环</dt><dd id="s-camera">—</dd>
+            <dt>刚体数量</dt><dd id="s-rigids">—</dd>
+            <dt>存储目录</dt><dd id="s-path">—</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <div class="card-title">刚体绑定</div>
+          <label>头环刚体<select id="s-head"></select></label>
+          <label>左手刚体<select id="s-left"></select></label>
+          <label>右手刚体<select id="s-right"></select></label>
+          <p class="tip">绑定后才会生成手部 GT、空间对齐与“手部出镜”检查。</p>
+        </div>
+        <div class="card">
+          <div class="card-title">默认人员与设备</div>
+          <label>采集人员<input id="s-operator"></label>
+          <label>设备编号<input id="s-device"></label>
+          <label>最短有效时长（秒）<input id="s-mindur" type="number" min="1" step="1"></label>
+        </div>
+        <div class="card">
+          <div class="card-title">相机标定</div>
+          <div class="grid2">
+            <label>fx<input id="s-fx" type="number" step="0.1"></label>
+            <label>fy<input id="s-fy" type="number" step="0.1"></label>
+            <label>cx<input id="s-cx" type="number" step="0.1"></label>
+            <label>cy<input id="s-cy" type="number" step="0.1"></label>
+          </div>
+          <label>头环 → 相机 4×4 变换（行优先，逗号分隔）<textarea id="s-ext" rows="4"></textarea></label>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-save-settings" class="btn primary">保存设置</button>
+        <span class="hint" id="set-hint"></span>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast" class="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

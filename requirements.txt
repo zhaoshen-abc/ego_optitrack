@@ -1,0 +1,10 @@
+# 本服务端与前端仅使用 Python 标准库，无需安装第三方包。
+# 运行环境：Windows + Python 3.9+（推荐 3.11）。
+#
+# 硬件依赖（需单独安装，不在 pip 管理范围内）：
+#   1. LuMo 动捕 SDK（LuMoSDKPy），随「LuMo 采集上位机」提供，通过 ZMQ 6868 取数；
+#   2. Orbbec SDK v2 动态库（OrbbecSDK.dll），随 OrbbecSDK / EGOViewer 安装包提供。
+#
+# 若需指定路径，可用环境变量：
+#   LUMO_SDK_DIR    LuMoSDKPy 目录
+#   ORBBEC_BIN      OrbbecSDK.dll 所在目录

@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""服务入口：HTTP 静态页 + REST API + WebSocket 实时通道。"""
+import json
+import os
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import analysis, config, hub, sessions, state, tasks, util
+from .recorder import RECORDER
+from .sensors.camera import CameraSource
+from .sensors.mocap import MocapSource
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+# --------------------------------------------------------------------- 实时告警
+def _effective_rid(settings, key, rigids):
+    """绑定编号在动捕软件里失效时，按名称自动匹配当前刚体（不修改设置文件）。"""
+    rid = settings.get(key)
+    if rid is not None and str(rid) in rigids:
+        return rid
+    if key != "head_rigid":
+        return rid
+    for r in state.get_state().get("rigids") or []:
+        name = str(r.get("name") or "")
+        if "头" in name or "head" in name.lower():
+            return r.get("id")
+    return rid
+
+
+def tracking_state(settings=None, frame=None):
+    settings = settings or config.load_settings()
+    frame = frame if frame is not None else (state.get_state().get("latest_mocap") or {})
+    rigids = frame.get("rigids") or {}
+    out = {}
+    for key, role in (("head_rigid", "head"), ("left_hand_rigid", "left"),
+                      ("right_hand_rigid", "right")):
+        rid = settings.get(key)
+        if rid is not None:
+            rid = _effective_rid(settings, key, rigids)
+        if rid is None:
+            out[role] = "unbound"
+            continue
+        rb = rigids.get(str(rid))
+        out[role] = "ok" if (rb and rb.get("track")) else "missing"
+    return out
+
+
+def live_alerts():
+    h = state.device_health()
+    alerts = []
+    if not h["mocap_ok"] or h["mocap_age"] > 0.8:
+        alerts.append({"level": "error", "text": "位姿数据中断"})
+    for i, age in enumerate(h["camera_age"]):
+        if age > 1.5:
+            alerts.append({"level": "error", "text": "CAM %d 视频中断" % i})
+        elif 0 < h["camera_fps"][i] < 20:
+            alerts.append({"level": "warn", "text": "CAM %d 掉帧（%.0f fps）" % (i, h["camera_fps"][i])})
+
+    settings = config.load_settings()
+    frame = (state.get_state().get("latest_mocap") or {})
+    rigids = frame.get("rigids") or {}
+    for key, label in (("head_rigid", "头环"), ("left_hand_rigid", "左手"),
+                       ("right_hand_rigid", "右手")):
+        rid = settings.get(key)
+        if rid is None:
+            continue
+        rid = _effective_rid(settings, key, rigids)
+        rb = rigids.get(str(rid))
+        if not rb or not rb.get("track"):
+            alerts.append({"level": "warn", "text": "%s Marker 丢失" % label})
+
+    if RECORDER.capturing and frame:
+        inside = hand_in_frame(frame, settings)
+        if inside is False:
+            alerts.append({"level": "warn", "text": "手部疑似出画"})
+    return alerts
+
+
+def hand_in_frame(frame, settings):
+    rigids = frame.get("rigids") or {}
+    head_id = _effective_rid(settings, "head_rigid", rigids)
+    hands = [settings.get("left_hand_rigid"), settings.get("right_hand_rigid")]
+    if head_id is None or all(h is None for h in hands):
+        return None
+    hr = rigids.get(str(head_id))
+    if not hr or not hr.get("track") or not hr.get("q") or not hr.get("p"):
+        return None
+    intr = settings.get("camera_intrinsic") or {}
+    ext = (settings.get("extrinsic_transform") or {}).get("matrix")
+    if not ext:
+        return None
+    seen = False
+    for hid in hands:
+        if hid is None:
+            continue
+        rb = rigids.get(str(hid))
+        if not rb or not rb.get("track") or not rb.get("p") or not rb.get("q"):
+            continue
+        seen = True
+        rel = analysis.relative_pose(hr["p"], hr["q"], rb["p"], rb["q"])
+        cam_p = analysis.mat4_apply(ext, rel["position"])
+        if analysis.project_inside(cam_p, intr):
+            return True
+    return False if seen else None
+
+
+# --------------------------------------------------------------------- 应用
+class App(object):
+    def start(self):
+        util.init_log()
+        fixed = sessions.recover_incomplete()
+        if fixed:
+            util.log("发现未完成的录制，已标记为中断:", ", ".join(fixed))
+        self.ws_port = hub.start_ws(config.WS_PORTS, self.on_ws_command)
+        util.log("数据通道: ws://127.0.0.1:%d/ws" % self.ws_port)
+        MocapSource().start()
+        CameraSource().start()
+        threading.Thread(target=self._status_loop, daemon=True).start()
+        threading.Thread(target=self._metrics_loop, daemon=True).start()
+        threading.Thread(target=self._pose_loop, daemon=True).start()
+        self.http_port = self._start_http()
+        util.log("页面地址: http://127.0.0.1:%d/" % self.http_port)
+        return self.http_port
+
+    # ------------------------------------------------------------ 后台广播
+    def _status_loop(self):
+        while True:
+            try:
+                hub.Hub.broadcast(state.snapshot())
+            except Exception:
+                pass
+            time.sleep(1.0)
+
+    def _metrics_loop(self):
+        while True:
+            try:
+                settings = config.load_settings()
+                frame = state.get_state().get("latest_mocap") or {}
+                hub.Hub.broadcast({
+                    "type": "metrics",
+                    "device": state.device_health(),
+                    "recorder": RECORDER.status(),
+                    "alerts": live_alerts(),
+                    "tracking": tracking_state(settings, frame),
+                    "hand_in_frame": hand_in_frame(frame, settings),
+                    "at": round(time.time(), 3),
+                })
+            except Exception:
+                pass
+            time.sleep(0.5)
+
+    def _pose_loop(self):
+        """动捕可视化数据：按 120Hz 推送全部刚体与手部（骨骼/灵巧手）消息。"""
+        last_frame = None
+        while True:
+            try:
+                frame = state.get_state().get("latest_mocap")
+                if frame and frame.get("frame") != last_frame:
+                    last_frame = frame.get("frame")
+                    rigids = {
+                        rid: {"p": rb.get("p"), "q": rb.get("q"),
+                              "track": bool(rb.get("track"))}
+                        for rid, rb in (frame.get("rigids") or {}).items()
+                    }
+                    hands = frame.get("hands") or []
+                    if rigids or hands:
+                        hub.Hub.broadcast({
+                            "type": "mocap.pose",
+                            "t": frame.get("t"),
+                            "frame": frame.get("frame"),
+                            "rigids": rigids,
+                            "hands": hands,
+                        })
+            except Exception:
+                pass
+            time.sleep(0.004)
+
+    # ------------------------------------------------------------ WS
+    def on_ws_command(self, client, msg):
+        cmd = msg.get("command")
+        rid = msg.get("request_id")
+        try:
+            if cmd == "status.get":
+                client.send(state.snapshot())
+                client.send({"type": "metrics", "device": state.device_health(),
+                             "recorder": RECORDER.status(), "alerts": live_alerts()})
+                self._reply(client, rid, True)
+            elif cmd == "replay.seek":
+                sid = msg.get("session_id")
+                t = float(msg.get("time_s") or 0)
+                if not sessions.exists(sid):
+                    self._reply(client, rid, False, "Session 不存在")
+                    return
+                for m in sessions.frame_message(sid, t, rid):
+                    client.send(m)
+                self._reply(client, rid, True)
+            else:
+                self._reply(client, rid, False, "未知命令: %s" % cmd)
+        except Exception as e:
+            util.log("WS 命令失败:", cmd, repr(e))
+            self._reply(client, rid, False, str(e))
+
+    @staticmethod
+    def _reply(client, rid, ok, error=None):
+        client.send({"type": "reply", "request_id": rid, "ok": ok, "error": error})
+
+    # ------------------------------------------------------------ HTTP
+    def _start_http(self):
+        handler = make_handler(self)
+        for port in config.HTTP_PORTS:
+            try:
+                class Server(ThreadingHTTPServer):
+                    allow_reuse_address = False
+                    daemon_threads = True
+
+                srv = Server(("127.0.0.1", port), handler)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                return port
+            except OSError:
+                continue
+        raise RuntimeError("HTTP 端口全部被占用: %s" % config.HTTP_PORTS)
+
+    # ------------------------------------------------------------ REST 处理
+    def api(self, method, path, query, body):
+        if path == "/api/bootstrap":
+            settings = config.load_settings()
+            frame = state.get_state().get("latest_mocap") or {}
+            return {
+                "status": state.snapshot(),
+                "settings": settings,
+                "recording": RECORDER.status(),
+                "alerts": live_alerts(),
+                "tracking": tracking_state(settings, frame),
+                "hand_in_frame": hand_in_frame(frame, settings),
+                "ws_port": self.ws_port,
+                "data_dir": config.DATA_DIR,
+                "version": "1.0.0",
+            }
+        if path == "/api/status":
+            return state.snapshot()
+        if path == "/api/settings":
+            if method == "POST":
+                return config.save_settings(body)
+            return config.load_settings()
+        if path == "/api/tasks":
+            if method == "POST":
+                return tasks.create_task(body)
+            return {"tasks": tasks.list_tasks()}
+        if path.startswith("/api/tasks/") and path.endswith("/status") and method == "POST":
+            tid = path.split("/")[3]
+            return tasks.set_status(tid, body.get("status"), body.get("actor") or "")
+        if path == "/api/sessions":
+            return {"sessions": sessions.list_sessions({
+                "task_id": query.get("task_id", ""),
+                "operator": query.get("operator", ""),
+                "device": query.get("device", ""),
+                "date": query.get("date", ""),
+                "status": query.get("status", ""),
+                "review": query.get("review", ""),
+                "quality": query.get("quality", ""),
+            })}
+        if path.startswith("/api/sessions/"):
+            parts = path.strip("/").split("/")
+            sid = parts[2]
+            if len(parts) == 3:
+                detail = sessions.detail(sid)
+                if not detail:
+                    raise KeyError("Session 不存在")
+                return detail
+            if len(parts) == 4 and parts[3] == "timeline":
+                return sessions.timeline(sid)
+            if len(parts) == 4 and parts[3] == "review" and method == "POST":
+                return sessions.set_review(sid, body.get("status"), body.get("note") or "",
+                                           body.get("reviewer") or "")
+            if len(parts) == 4 and parts[3] == "export" and method == "POST":
+                return {"file": sessions.export_session(sid)}
+            if len(parts) == 4 and parts[3] == "delete" and method == "POST":
+                return sessions.delete_session(sid)
+            if len(parts) == 4 and parts[3] == "open-folder" and method == "POST":
+                if not sessions.exists(sid):
+                    raise KeyError("Session 不存在")
+                path = os.path.join(config.SESSIONS_DIR, sid)
+                if os.name == "nt":
+                    os.startfile(path)
+                else:
+                    import subprocess
+                    subprocess.Popen(["xdg-open", path])
+                return {"file": path}
+            if len(parts) == 4 and parts[3] == "realign" and method == "POST":
+                return sessions.realign(sid)
+        if path == "/api/record/start" and method == "POST":
+            return self._record_start(body)
+        if path == "/api/record/pause" and method == "POST":
+            result = RECORDER.pause()
+            self._task_status_from_recorder("paused")
+            return result
+        if path == "/api/record/resume" and method == "POST":
+            result = RECORDER.resume()
+            self._task_status_from_recorder("recording")
+            return result
+        if path == "/api/record/stop" and method == "POST":
+            tid = (RECORDER.meta or {}).get("task_id")
+            result = RECORDER.stop()
+            if tid:
+                tasks.set_status(tid, "approved")
+            return result
+        raise KeyError("未知接口 %s %s" % (method, path))
+
+    @staticmethod
+    def _task_status_from_recorder(status):
+        tid = (RECORDER.meta or {}).get("task_id")
+        if tid:
+            try:
+                tasks.set_status(tid, status)
+            except Exception:
+                pass
+
+    def _record_start(self, body):
+        task = tasks.get_task(body.get("task_id") or "")
+        if not task:
+            raise ValueError("请选择采集任务")
+        if task.get("status") not in ("approved", "paused", "recording"):
+            raise ValueError("任务未通过审批，不能开始采集")
+        if not state.get_state()["mocap_ok"]:
+            raise RuntimeError("动捕未连接，无法开始录制")
+        if not state.get_state()["camera_ok"]:
+            raise RuntimeError("头环视频未就绪，无法开始录制")
+        sid = RECORDER.start(task, body.get("operator") or "", body.get("subject") or "",
+                             body.get("device") or "")
+        tasks.set_status(task["id"], "recording")
+        return {"session_id": sid, "state": RECORDER.mode}
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            elif isinstance(body, str):
+                body = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            path = u.path
+            if path == "/" or path == "/index.html":
+                return self._static("index.html")
+            if path.startswith("/static/"):
+                return self._static(path[len("/static/"):])
+            if path == "/favicon.ico":
+                return self._send(204, b"")
+            if path.startswith("/api/"):
+                try:
+                    query = {k: v[0] for k, v in parse_qs(u.query).items()}
+                    return self._send(200, app.api("GET", path, query, {}))
+                except KeyError as e:
+                    return self._send(404, {"ok": False, "error": str(e)})
+                except Exception as e:
+                    util.log("API 失败:", repr(e))
+                    return self._send(500, {"ok": False, "error": str(e)})
+            return self._send(404, "not found", "text/plain; charset=utf-8")
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                body = {}
+            try:
+                result = app.api("POST", u.path, {}, body)
+                return self._send(200, result if result is not None else {"ok": True})
+            except (ValueError, KeyError) as e:
+                return self._send(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                util.log("请求失败:", repr(e), traceback.format_exc())
+                return self._send(500, {"ok": False, "error": str(e)})
+
+        def _static(self, name):
+            path = os.path.normpath(os.path.join(config.WEB_DIR, name))
+            if not path.startswith(config.WEB_DIR) or not os.path.isfile(path):
+                return self._send(404, "not found", "text/plain; charset=utf-8")
+            with open(path, "rb") as f:
+                data = f.read()
+            ext = os.path.splitext(path)[1]
+            return self._send(200, data, MIME.get(ext, "application/octet-stream"))
+
+    return Handler
+
+
+def main():
+    app = App()
+    app.start()
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    main()

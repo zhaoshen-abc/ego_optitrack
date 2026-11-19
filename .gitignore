@@ -1,0 +1,21 @@
+# 运行期数据（本地采集产生，不纳入版本库）
+data/sessions/
+data/exports/
+data/logs/
+data/*.tmp
+data/*.7z
+data/*.zip
+data/settings.json
+data/tasks.json
+Log/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
