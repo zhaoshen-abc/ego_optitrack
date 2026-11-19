@@ -35,11 +35,19 @@ CAMERAS = [
     (15, 17, "侧右 SIDE-R"),
 ]
 CAM_W, CAM_H, CAM_FPS = 1920, 1200, 30
-CAM_PREVIEW_WIDTH = 480        # 预览/落盘统一 480 宽
+CAM_PREVIEW_WIDTH = 480        # 实时预览宽度
 CAM_PREVIEW_QUALITY = 72
 CAM_PREVIEW_INTERVAL = 0.10    # 空闲预览每路 10fps
-CAM_REC_QUALITY = 72           # 录制质量（480 宽）
+CAM_REC_QUALITY = 72           # 非 MJPG 原始帧转码时的落盘质量
+CAM_REC_FULL_RES = True        # 录制保存设备原始 1920x1200 MJPG（不做缩图）
 MOCAP_FPS = 120
+
+# 头环 IMU（Orbbec 内置加速度计/陀螺仪）：量程/采样率交给设备默认档
+# （EGOPro 不提供 4g/200Hz 档，显式指定会导致四目流启动失败）
+IMU_ENABLED = True
+IMU_ACCEL_FS = -1      # OB_ACCEL_FS_UNKNOWN = 由设备决定
+IMU_GYRO_FS = -1       # OB_GYRO_FS_UNKNOWN = 由设备决定
+IMU_RATE = 0           # 设备默认档（显式 200Hz/4g 档 EGOPro 不支持）
 
 DEFAULT_SETTINGS = {
     "operator": "",

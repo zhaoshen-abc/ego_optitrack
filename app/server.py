@@ -125,8 +125,10 @@ class App(object):
             util.log("发现未完成的录制，已标记为中断:", ", ".join(fixed))
         self.ws_port = hub.start_ws(config.WS_PORTS, self.on_ws_command)
         util.log("数据通道: ws://127.0.0.1:%d/ws" % self.ws_port)
-        MocapSource().start()
-        CameraSource().start()
+        self.mocap = MocapSource()
+        self.camera = CameraSource()
+        self.mocap.start()
+        self.camera.start()
         threading.Thread(target=self._status_loop, daemon=True).start()
         threading.Thread(target=self._metrics_loop, daemon=True).start()
         threading.Thread(target=self._pose_loop, daemon=True).start()
@@ -301,6 +303,13 @@ class App(object):
                 return {"file": path}
             if len(parts) == 4 and parts[3] == "realign" and method == "POST":
                 return sessions.realign(sid)
+        if path == "/api/reconnect" and method == "POST":
+            if RECORDER.recording:
+                raise RuntimeError("录制中无法重连，请先结束录制")
+            self.mocap.restart()
+            self.camera.restart()
+            util.log("手动重连：动捕 + 头环")
+            return {"ok": True}
         if path == "/api/record/start" and method == "POST":
             return self._record_start(body)
         if path == "/api/record/pause" and method == "POST":

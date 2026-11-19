@@ -123,7 +123,11 @@ def _session_cache(sid):
         cams = []
         for cam in ts.get("cameras") or []:
             i = cam.get("camera")
-            idx = util.read_json(os.path.join(root, "rgb", "cam%d.idx.json" % i), None)
+            # 回放优先用 480 宽预览副本，避免全分辨率帧压垮 WebSocket
+            base = "cam%d" % i
+            if os.path.isfile(os.path.join(root, "rgb", base + ".preview.idx.json")):
+                base += ".preview"
+            idx = util.read_json(os.path.join(root, "rgb", base + ".idx.json"), None)
             if not idx:
                 continue
             frames = cam.get("timestamps") or []
@@ -131,7 +135,7 @@ def _session_cache(sid):
             cams.append({
                 "camera": i,
                 "stream_name": cam.get("stream_name"),
-                "fh": open(os.path.join(root, "rgb", "cam%d.avi" % i), "rb"),
+                "fh": open(os.path.join(root, "rgb", base + ".avi"), "rb"),
                 "data_offset": idx["data_offset"],
                 "entries": idx["entries"],
                 "times": [frames[k]["t"] for k in range(n)],

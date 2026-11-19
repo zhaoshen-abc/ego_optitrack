@@ -130,6 +130,8 @@ function renderMetrics(m) {
   renderAlerts(m.alerts || []);
   const recording = rec.state !== "idle";
   $("#btn-start").disabled = recording || !$("#cap-task").value;
+  const recBtn = $("#btn-reconnect");
+  if (recBtn && !recBtn.dataset.busy) recBtn.disabled = recording;
   $("#btn-start").classList.toggle("hidden", recording);
   $("#btn-pause").classList.toggle("hidden", rec.state !== "recording");
   $("#btn-resume").classList.toggle("hidden", rec.state !== "paused");
@@ -583,6 +585,7 @@ function bindUI() {
   $("#btn-pause").addEventListener("click", () => recordAction("pause"));
   $("#btn-resume").addEventListener("click", () => recordAction("resume"));
   $("#btn-stop").addEventListener("click", stopRecording);
+  $("#btn-reconnect").addEventListener("click", reconnectDevices);
   $("#cap-task").addEventListener("change", () => {
     $("#btn-start").disabled = !$("#cap-task").value || S.rec.state !== "idle";
     renderTaskBrief(0);
@@ -630,6 +633,27 @@ async function stopRecording() {
     loadTasks();
     loadSessions();
   } catch (e) { toast(e.message, true); }
+}
+
+/* 重新建立头环与动捕的数据通信连接 */
+async function reconnectDevices() {
+  const btn = $("#btn-reconnect");
+  if (btn.dataset.busy) return;
+  btn.dataset.busy = "1";
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = "重连中…";
+  try {
+    await API("/api/reconnect", { method: "POST", body: "{}" });
+    toast("已发起重连，正在重新建立头环与动捕连接");
+  } catch (e) {
+    toast("重连失败：" + e.message, true);
+  }
+  setTimeout(() => {
+    delete btn.dataset.busy;
+    btn.textContent = label;
+    btn.disabled = S.rec.state !== "idle";
+  }, 5000);
 }
 
 function showResult(r) {

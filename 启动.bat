@@ -1,26 +1,54 @@
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+if not exist "data\logs" mkdir "data\logs"
+set "BOOT=data\logs\boot.log"
+echo [%date% %time%] launcher start>> "%BOOT%"
 
+rem ---------- existing instance? ----------
+powershell -NoProfile -Command "try{(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1',8899);exit 0}catch{exit 1}" >nul 2>nul
+if !errorlevel! equ 0 (
+  echo [%date% %time%] already running, open browser>> "%BOOT%"
+  start "" "http://127.0.0.1:8899/"
+  timeout /t 2 /nobreak >nul
+  exit /b 0
+)
+
+rem ---------- pick a working python ----------
 set "PY="
-if exist "%~dp0runtime\python311\python.exe" set "PY=%~dp0runtime\python311\python.exe"
-if not defined PY if defined PYTHON set "PY=%PYTHON%"
-if not defined PY (
-  where python >nul 2>nul && set "PY=python"
+if exist "%~dp0python_path.txt" (
+  set /p PY=<"%~dp0python_path.txt"
+  echo [%date% %time%] python from python_path.txt>> "%BOOT%"
 )
+if not defined PY if exist "%~dp0runtime\python311\python.exe" set "PY=%~dp0runtime\python311\python.exe"
+if not defined PY for /f "delims=" %%i in ('dir /s /b /a-d "%USERPROFILE%\Downloads\python.exe" 2^>nul ^| findstr /i /c:"\runtime\python311\python.exe"') do if not defined PY set "PY=%%i"
+if not defined PY for /f "delims=" %%i in ('py -3.11 -c "import sys;print(sys.executable)" 2^>nul') do set "PY=%%i"
+if not defined PY for /f "delims=" %%i in ('python -c "import sys;print(sys.executable)" 2^>nul') do set "PY=%%i"
+
 if not defined PY (
-  for /f "delims=" %%i in ('powershell -NoProfile -Command "$p=(Get-ChildItem \"$env:USERPROFILE\Downloads\*\*\*\runtime\python311\python.exe\" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName; if($p){$p}"') do set "PY=%%i"
+  echo [%date% %time%] ERROR no python found>> "%BOOT%"
+  echo [ERROR] No usable Python 3.11 found.
+  echo         Create python_path.txt in this folder with the full path to python.exe
+  pause
+  exit /b 1
 )
-if not defined PY (
-  echo [ERROR] Python 3.9+ not found.
+echo [%date% %time%] python=%PY%>> "%BOOT%"
+
+"%PY%" -c "import sys" >nul 2>nul
+if errorlevel 1 (
+  echo [%date% %time%] ERROR python not executable: %PY%>> "%BOOT%"
+  echo [ERROR] Python cannot run: %PY%
   pause
   exit /b 1
 )
 
 echo ============================================================
 echo Ego Capture Service starting...
+echo   Python: %PY%
 echo ============================================================
-start "EgoCapture" /min "%PY%" -u -m app.server
+
+start "EgoCapture" /min cmd /c ""%PY%" -u -m app.server > "data\logs\launcher.log" 2>&1"
+echo [%date% %time%] service spawned>> "%BOOT%"
 
 set "READY="
 for /L %%n in (1,1,30) do (
@@ -28,6 +56,7 @@ for /L %%n in (1,1,30) do (
     powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'http://127.0.0.1:8899/' -UseBasicParsing -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }" >nul 2>nul
     if !errorlevel! equ 0 (
       set "READY=1"
+      echo [%date% %time%] ready after %%n s>> "%BOOT%"
       echo Service ready after %%n seconds. Opening browser...
       start "" "http://127.0.0.1:8899/"
     ) else (
@@ -38,10 +67,13 @@ for /L %%n in (1,1,30) do (
 )
 
 if not defined READY (
-  echo [WARN] Port 8899 not ready within 30s. Opening browser anyway...
-  start "" "http://127.0.0.1:8899/"
+  echo [%date% %time%] TIMEOUT, see launcher.log>> "%BOOT%"
+  echo [WARN] Service not ready in 30s. Log:
+  echo ------------------------------------------------------------
+  if exist "data\logs\launcher.log" powershell -NoProfile -Command "Get-Content 'data\logs\launcher.log' -Tail 30"
+  echo ------------------------------------------------------------
+  pause
+  exit /b 1
 )
 
-echo.
-echo Close this window to stop the service.
-pause
+exit /b 0

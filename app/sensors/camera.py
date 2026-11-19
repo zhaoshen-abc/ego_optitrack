@@ -13,9 +13,15 @@ from ..hub import Hub
 from ..recorder import RECORDER
 
 CAM_NAMES = [c[2] for c in config.CAMERAS]
+VIDEO_INDEX = {ftype: i for i, (_s, ftype, _n) in enumerate(config.CAMERAS)}
 
 DISTORTION_MODELS = ["none", "modified_brown_conrady", "inverse_brown_conrady",
                      "brown_conrady", "brown_conrady_k6", "kannala_brandt4"]
+
+
+class ObFloat3D(C.Structure):
+    """对应 SDK 的 ob_float3d：加速度/角速度三分量。"""
+    _fields_ = [("x", C.c_float), ("y", C.c_float), ("z", C.c_float)]
 
 
 class ObIntrinsic(C.Structure):
@@ -68,10 +74,16 @@ class ObCamera(object):
         s("ob_create_config", C.c_void_p, P)
         s("ob_config_enable_video_stream", None, C.c_void_p, C.c_int, C.c_uint32,
           C.c_uint32, C.c_uint32, C.c_int, P)
+        s("ob_config_enable_accel_stream", None, C.c_void_p, C.c_int, C.c_int, P)
+        s("ob_config_enable_gyro_stream", None, C.c_void_p, C.c_int, C.c_int, P)
+        s("ob_config_set_frame_aggregate_output_mode", None, C.c_void_p, C.c_int, P)
         s("ob_pipeline_start_with_config", None, C.c_void_p, C.c_void_p, P)
         s("ob_pipeline_stop", None, C.c_void_p, P)
         s("ob_pipeline_wait_for_frameset", C.c_void_p, C.c_void_p, C.c_uint32, P)
         s("ob_frameset_get_frame", C.c_void_p, C.c_void_p, C.c_int, P)
+        s("ob_frameset_get_count", C.c_uint32, C.c_void_p, P)
+        s("ob_frameset_get_frame_by_index", C.c_void_p, C.c_void_p, C.c_uint32, P)
+        s("ob_frame_get_type", C.c_int, C.c_void_p, P)
         s("ob_frame_get_data_size", C.c_uint32, C.c_void_p, P)
         s("ob_frame_get_data", C.POINTER(C.c_ubyte), C.c_void_p, P)
         s("ob_frame_get_index", C.c_uint64, C.c_void_p, P)
@@ -94,10 +106,18 @@ class ObCamera(object):
         self.make_pipeline = self.dll.ob_create_pipeline_with_device
         self.make_config = self.dll.ob_create_config
         self.enable_stream = self.dll.ob_config_enable_video_stream
+        self.enable_accel = self.dll.ob_config_enable_accel_stream
+        self.enable_gyro = self.dll.ob_config_enable_gyro_stream
+        self.set_aggregate = self.dll.ob_config_set_frame_aggregate_output_mode
+        self.accel_value = self._sig("ob_accel_frame_get_value", ObFloat3D, C.c_void_p, P)
+        self.gyro_value = self._sig("ob_gyro_frame_get_value", ObFloat3D, C.c_void_p, P)
         self.start_pipeline = self.dll.ob_pipeline_start_with_config
         self.stop_pipeline = self.dll.ob_pipeline_stop
         self.wait_frameset = self.dll.ob_pipeline_wait_for_frameset
         self.get_frame = self.dll.ob_frameset_get_frame
+        self.frameset_count = self.dll.ob_frameset_get_count
+        self.frameset_at = self.dll.ob_frameset_get_frame_by_index
+        self.frame_type = self.dll.ob_frame_get_type
         self.frame_size = self.dll.ob_frame_get_data_size
         self.frame_data = self.dll.ob_frame_get_data
         self.frame_index = self.dll.ob_frame_get_index
@@ -127,6 +147,18 @@ class ObCamera(object):
                                C.byref(e))
             if e:
                 raise RuntimeError("配置相机通道 %s 失败: %s" % (sensor, self.errmsg(e)))
+        if config.IMU_ENABLED:
+            # 关闭帧集聚合：每帧单独出帧集，避免 IMU 在等待四路视频时被丢弃
+            e = self._err()
+            self.set_aggregate(cfg, 3, C.byref(e))
+            if e:
+                util.log("设置帧集聚合模式失败: %s" % self.errmsg(e))
+            for fn, fs_range, name in ((self.enable_accel, config.IMU_ACCEL_FS, "加速度计"),
+                                       (self.enable_gyro, config.IMU_GYRO_FS, "陀螺仪")):
+                e = self._err()
+                fn(cfg, fs_range, config.IMU_RATE, C.byref(e))
+                if e:
+                    util.log("IMU %s 启用失败: %s" % (name, self.errmsg(e)))
         e = self._err()
         self.start_pipeline(self.pipe, cfg, C.byref(e))
         if e:
@@ -247,11 +279,15 @@ class CamEncoder(threading.Thread):
                         self.cond.wait()
                     raw, fid, ts_us, host = self.queue.popleft()
                 capturing = RECORDER.capturing
-                width = config.CAM_PREVIEW_WIDTH
-                jpg = encode_jpeg(raw, width, config.CAM_REC_QUALITY if capturing else config.CAM_PREVIEW_QUALITY)
                 if capturing:
-                    RECORDER.add_camera(self.index, jpg, fid, ts_us, host)
+                    # 录制：原始 MJPG 直存全分辨率，另出一份 480 宽预览供回放使用
+                    small = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
+                                        config.CAM_PREVIEW_QUALITY)
+                    full = raw if raw[:2] == b"\xff\xd8" else encode_jpeg(
+                        raw, config.CAM_W, config.CAM_REC_QUALITY)
+                    RECORDER.add_camera(self.index, full, small, fid, ts_us, host)
                     continue
+                jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH, config.CAM_PREVIEW_QUALITY)
                 if host - self.last_preview < config.CAM_PREVIEW_INTERVAL:
                     continue
                 self.last_preview = host
@@ -275,6 +311,12 @@ class CameraSource(threading.Thread):
         self.last_fid = [None] * len(config.CAMERAS)
         self.drops = [0] * len(config.CAMERAS)
         self.calib = None
+        self.imu_seen = False
+        self._restart = threading.Event()
+
+    def restart(self):
+        """请求断开并立即重连头环。"""
+        self._restart.set()
 
     def run(self):
         bin_dir = util.find_orbbec_bin()
@@ -312,6 +354,10 @@ class CameraSource(threading.Thread):
                 self.calib = None
                 parts = {}
                 while True:
+                    if self._restart.is_set():
+                        self._restart.clear()
+                        util.log("手动重连头环")
+                        raise RuntimeError("手动重连")
                     e = cam._err()
                     fs = cam.wait_frameset(cam.pipe, 1000, C.byref(e))
                     if not fs:
@@ -319,29 +365,34 @@ class CameraSource(threading.Thread):
                             raise RuntimeError(cam.errmsg(e))
                         continue
                     now = time.time()
-                    for i, (_sensor, ftype, _name) in enumerate(config.CAMERAS):
-                        frame = cam.get_frame(fs, ftype, C.byref(cam._err()))
+                    # 逐帧遍历帧集：视频帧按相机索引分发，IMU 帧逐条落盘（批量帧不丢样本）
+                    n = int(cam.frameset_count(fs, C.byref(cam._err())))
+                    for k in range(n):
+                        frame = cam.frameset_at(fs, k, C.byref(cam._err()))
                         if not frame:
                             continue
-                        size = cam.frame_size(frame, C.byref(cam._err()))
-                        ptr = cam.frame_data(frame, C.byref(cam._err()))
-                        fid = cam.frame_index(frame, C.byref(cam._err()))
-                        ts = cam.frame_ts(frame, C.byref(cam._err()))
-                        if ptr and size:
-                            raw = C.string_at(ptr, size)
-                            encoders[i].submit(raw, int(fid), int(ts), now)
-                            self._count(i, int(fid), now)
-                        if self.calib is None and i not in parts:
-                            info = cam.stream_calib(frame)
-                            if info:
-                                parts[i] = info
+                        ftype = int(cam.frame_type(frame, C.byref(cam._err())))
+                        i = VIDEO_INDEX.get(ftype)
+                        if i is not None:
+                            self._handle_video(cam, i, frame, encoders, now, parts)
+                        elif config.IMU_ENABLED and ftype in (4, 7):
+                            self._read_imu_frame(cam, frame,
+                                                 "accel" if ftype == 4 else "gyro", now)
                         cam.del_frame(frame, C.byref(cam._err()))
+                    if n <= 0:
+                        for i, (_sensor, ftype, _name) in enumerate(config.CAMERAS):
+                            frame = cam.get_frame(fs, ftype, C.byref(cam._err()))
+                            if frame:
+                                self._handle_video(cam, i, frame, encoders, now, parts)
+                                cam.del_frame(frame, C.byref(cam._err()))
                     cam.del_frame(fs, C.byref(cam._err()))
                     if self.calib is None and len(parts) == len(config.CAMERAS):
                         self.calib = build_calib(cam, parts)
                         self._save_calib(self.calib)
             except Exception as e:
-                util.log("相机异常:", str(e))
+                manual = str(e) == "手动重连"
+                if not manual:
+                    util.log("相机异常:", str(e))
                 state.update(camera_ok=False, camera_message="头环不可用: %s" % str(e),
                              camera_fps=[0.0] * len(config.CAMERAS),
                              last_camera_at=[0.0] * len(config.CAMERAS))
@@ -349,10 +400,13 @@ class CameraSource(threading.Thread):
                     cam.stop()
                 except Exception:
                     pass
-                # 等待 USB 重枚举
-                util.log("%.1fs 后重试相机..." % backoff)
-                time.sleep(backoff)
-                backoff = min(backoff * 1.5, 10.0)  # 指数退避，上限 10s
+                if manual:
+                    backoff = 2.0
+                else:
+                    # 等待 USB 重枚举
+                    util.log("%.1fs 后重试相机..." % backoff)
+                    time.sleep(backoff)
+                    backoff = min(backoff * 1.5, 10.0)  # 指数退避，上限 10s
 
     def _save_calib(self, calib):
         util.write_json(config.CAMERA_CALIB_FILE, calib)
@@ -364,6 +418,33 @@ class CameraSource(threading.Thread):
                          c["camera"], c["stream_name"], it["width"], it["height"],
                          it["fx"], it["fy"], it["cx"], it["cy"], d["model"],
                          d["k1"], d["k2"], d["k3"], d["p1"], d["p2"]))
+
+    def _handle_video(self, cam, i, frame, encoders, now, parts):
+        size = cam.frame_size(frame, C.byref(cam._err()))
+        ptr = cam.frame_data(frame, C.byref(cam._err()))
+        fid = cam.frame_index(frame, C.byref(cam._err()))
+        ts = cam.frame_ts(frame, C.byref(cam._err()))
+        if ptr and size:
+            raw = C.string_at(ptr, size)
+            encoders[i].submit(raw, int(fid), int(ts), now)
+            self._count(i, int(fid), now)
+        if self.calib is None and i not in parts:
+            info = cam.stream_calib(frame)
+            if info:
+                parts[i] = info
+
+    def _read_imu_frame(self, cam, frame, kind, now):
+        """读单帧加速度/角速度，录制时写入 imu.jsonl。"""
+        e = cam._err()
+        v = (cam.accel_value if kind == "accel" else cam.gyro_value)(frame, C.byref(e))
+        if e:
+            return
+        ts = int(cam.frame_ts(frame, C.byref(cam._err())))
+        idx = int(cam.frame_index(frame, C.byref(cam._err())))
+        RECORDER.add_imu(kind, float(v.x), float(v.y), float(v.z), ts, idx, now)
+        if not self.imu_seen:
+            self.imu_seen = True
+            util.log("IMU 数据已接入（accel m/s²，gyro rad/s）")
 
     def _count(self, i, fid, now):
         state.update(last_camera_at=_replace_at(i, now))

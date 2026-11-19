@@ -11,6 +11,40 @@ from .avi import MjpegAviWriter
 CAM_NAMES = [c[2] for c in config.CAMERAS]
 
 
+def jpeg_dims(data):
+    """从 JPEG 的 SOF 段读宽高，用于让 AVI 头与实际帧一致。"""
+    i, n = 2, len(data)
+    while i + 9 < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h = (data[i + 5] << 8) | data[i + 6]
+            w = (data[i + 7] << 8) | data[i + 8]
+            return w, h
+        if m == 0xD8 or m == 0xD9 or 0xD0 <= m <= 0xD7:
+            i += 2
+            continue
+        seg = (data[i + 2] << 8) | data[i + 3]
+        i += 2 + seg
+    return None
+
+
+def finish_avi(root, name, writer):
+    try:
+        writer.close()
+    except Exception as e:
+        util.log("关闭视频失败:", repr(e))
+    try:
+        util.write_json(os.path.join(root, "rgb", name + ".idx.json"), {
+            "data_offset": writer.movi_data_offset,
+            "entries": [[off, size] for off, size in writer.entries],
+        })
+    except Exception as e:
+        util.log("写视频索引失败:", repr(e))
+
+
 def next_session_id():
     config.ensure_dirs()
     max_no = 0
@@ -35,7 +69,11 @@ class Recorder(object):
         self.mocap_fh = None
         self.mocap_count = 0
         self.mocap_last_flush = 0.0
+        self.imu_fh = None
+        self.imu_count = 0
+        self.imu_last_flush = 0.0
         self.cam_writers = {}
+        self.cam_preview = {}
         self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
         self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
         self.epoch = time.time()
@@ -87,6 +125,7 @@ class Recorder(object):
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
             self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
             self.cam_writers = {}
+            self.cam_preview = {}
             self.last_error = ""
             settings = config.load_settings()
             self.meta = {
@@ -103,6 +142,11 @@ class Recorder(object):
                 "data_status": "recording",
                 "quality_status": "unchecked",
                 "fps": {"video": config.CAM_FPS, "mocap": config.MOCAP_FPS},
+                "resolution": {"record": "%dx%d" % (config.CAM_W, config.CAM_H),
+                               "preview_width": config.CAM_PREVIEW_WIDTH},
+                "imu": {"enabled": bool(config.IMU_ENABLED),
+                        "sample_rate": "device-default",
+                        "unit": {"accel": "m/s^2", "gyro": "rad/s"}},
                 "rigid_roles": {
                     "head": settings.get("head_rigid"),
                     "left_hand": settings.get("left_hand_rigid"),
@@ -124,6 +168,10 @@ class Recorder(object):
             self.mocap_fh = open(os.path.join(root, "mocap", "frames.jsonl"), "w",
                                  encoding="utf-8", buffering=1024 * 256)
             self.mocap_last_flush = time.time()
+            self.imu_count = 0
+            self.imu_fh = open(os.path.join(root, "mocap", "imu.jsonl"), "w",
+                               encoding="utf-8", buffering=1024 * 64)
+            self.imu_last_flush = time.time()
             state.update(recording=True, recording_session=sid)
             util.log("开始录制", sid, self.meta["task_name"], operator, device)
             return sid
@@ -171,7 +219,26 @@ class Recorder(object):
                 self.mocap_fh.flush()
                 self.mocap_last_flush = now
 
-    def add_camera(self, index, jpeg, frame_id, ts_us, host):
+    def add_imu(self, kind, x, y, z, ts_us, index, host):
+        """头环 IMU 单条样本写入 imu.jsonl（accel: m/s²，gyro: rad/s）。"""
+        with self.lock:
+            if self.mode != "recording" or self.imu_fh is None:
+                return
+            row = {"kind": kind, "t": round(self.session_time(host), 6),
+                   "host": round(host, 6), "ts_us": int(ts_us), "index": int(index),
+                   "x": round(x, 6), "y": round(y, 6), "z": round(z, 6)}
+            try:
+                self.imu_fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+            except Exception as e:
+                self.last_error = "IMU 写盘失败: %s" % e
+                return
+            self.imu_count += 1
+            now = time.time()
+            if now - self.imu_last_flush > 1.0:
+                self.imu_fh.flush()
+                self.imu_last_flush = now
+
+    def add_camera(self, index, jpeg, preview, frame_id, ts_us, host):
         if self.mode != "recording":
             return
         with self.lock:
@@ -179,14 +246,21 @@ class Recorder(object):
                 return
             writer = self.cam_writers.get(index)
             if writer is None:
+                w, h = jpeg_dims(jpeg) or (config.CAM_W, config.CAM_H)
                 path = os.path.join(self.dir, "rgb", "cam%d.avi" % index)
-                writer = MjpegAviWriter(path, config.CAM_PREVIEW_WIDTH,
-                                        int(config.CAM_PREVIEW_WIDTH * 3 / 4),
-                                        config.CAM_FPS)
+                writer = MjpegAviWriter(path, w, h, config.CAM_FPS)
                 self.cam_writers[index] = writer
+            pwriter = self.cam_preview.get(index)
+            if pwriter is None:
+                pw, ph = jpeg_dims(preview) or (config.CAM_PREVIEW_WIDTH,
+                                                int(config.CAM_PREVIEW_WIDTH * 3 / 4))
+                ppath = os.path.join(self.dir, "rgb", "cam%d.preview.avi" % index)
+                pwriter = MjpegAviWriter(ppath, pw, ph, config.CAM_FPS)
+                self.cam_preview[index] = pwriter
             t = self.session_time(host)
             try:
                 writer.write(jpeg)
+                pwriter.write(preview)
             except Exception as e:
                 self.last_error = "视频写盘失败: %s" % e
                 return
@@ -202,8 +276,10 @@ class Recorder(object):
             self.seg_start = None
             self.mode = "idle"
             sid, root, meta = self.sid, self.dir, dict(self.meta)
-            writers, cam_times = self.cam_writers, self.cam_times
+            writers, previews = self.cam_writers, self.cam_preview
+            cam_times = self.cam_times
             self.cam_writers = {}
+            self.cam_preview = {}
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
             try:
                 if self.mocap_fh:
@@ -212,23 +288,23 @@ class Recorder(object):
             except Exception:
                 pass
             self.mocap_fh = None
+            try:
+                if self.imu_fh:
+                    self.imu_fh.flush()
+                    self.imu_fh.close()
+            except Exception:
+                pass
+            self.imu_fh = None
             state.update(recording=False, recording_session=None)
         for i, w in writers.items():
-            try:
-                w.close()
-            except Exception as e:
-                util.log("关闭视频失败:", repr(e))
-            try:
-                util.write_json(os.path.join(root, "rgb", "cam%d.idx.json" % i), {
-                    "data_offset": w.movi_data_offset,
-                    "entries": [[off, size] for off, size in w.entries],
-                })
-            except Exception as e:
-                util.log("写视频索引失败:", repr(e))
+            finish_avi(root, "cam%d" % i, w)
+        for i, w in previews.items():
+            finish_avi(root, "cam%d.preview" % i, w)
         duration = round(self.t_offset, 3)
         meta.update(end_time=util.now_iso(), duration=duration,
                     data_status="recorded", frames={
                         "mocap": self.mocap_count,
+                        "imu": self.imu_count,
                         "camera": {str(i): len(v) for i, v in cam_times.items()},
                     })
         util.write_json(os.path.join(root, "metadata.json"), meta)

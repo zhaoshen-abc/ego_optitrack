@@ -17,6 +17,11 @@ class MocapSource(threading.Thread):
         self.rigids = []
         self.names = {}
         self._token = None
+        self._restart = threading.Event()
+
+    def restart(self):
+        """请求断开并立即重连动捕。"""
+        self._restart.set()
 
     def run(self):
         sdk_dir = util.find_sdk_dir(config.LUOMO_CANDIDATES, "LuMoSDKClient.py")
@@ -43,7 +48,11 @@ class MocapSource(threading.Thread):
                     sdk.Close()
                 except Exception:
                     pass
-            time.sleep(2.0)
+            if self._restart.is_set():
+                self._restart.clear()
+                util.log("手动重连动捕")
+            else:
+                time.sleep(2.0)
 
     def _session(self, sdk):
         sdk.Init()
@@ -69,6 +78,8 @@ class MocapSource(threading.Thread):
         last_stat = time.time()
         count = 0
         while True:
+            if self._restart.is_set():
+                return
             f = sdk.ReceiveData(1)
             now = time.time()
             if f is None:
