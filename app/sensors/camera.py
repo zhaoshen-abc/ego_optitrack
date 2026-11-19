@@ -14,6 +14,23 @@ from ..recorder import RECORDER
 
 CAM_NAMES = [c[2] for c in config.CAMERAS]
 
+DISTORTION_MODELS = ["none", "modified_brown_conrady", "inverse_brown_conrady",
+                     "brown_conrady", "brown_conrady_k6", "kannala_brandt4"]
+
+
+class ObIntrinsic(C.Structure):
+    """对应 SDK 的 ob_camera_intrinsic。"""
+    _fields_ = [("fx", C.c_float), ("fy", C.c_float),
+                ("cx", C.c_float), ("cy", C.c_float),
+                ("width", C.c_int16), ("height", C.c_int16)]
+
+
+class ObDistortion(C.Structure):
+    """对应 SDK 的 ob_camera_distortion。"""
+    _fields_ = [("k1", C.c_float), ("k2", C.c_float), ("k3", C.c_float), ("k4", C.c_float),
+                ("k5", C.c_float), ("k6", C.c_float), ("p1", C.c_float), ("p2", C.c_float),
+                ("model", C.c_int)]
+
 
 class ObCamera(object):
     """OrbbecSDK C API 的最小封装。"""
@@ -60,6 +77,12 @@ class ObCamera(object):
         s("ob_frame_get_index", C.c_uint64, C.c_void_p, P)
         s("ob_frame_get_timestamp_us", C.c_uint64, C.c_void_p, P)
         s("ob_delete_frame", None, C.c_void_p, P)
+        self.vs_intrinsic = self._sig("ob_video_stream_profile_get_intrinsic",
+                                      ObIntrinsic, C.c_void_p, P)
+        self.vs_distortion = self._sig("ob_video_stream_profile_get_distortion",
+                                       ObDistortion, C.c_void_p, P)
+        self.frame_profile = self._sig("ob_frame_get_stream_profile", C.c_void_p, C.c_void_p, P)
+        self.del_profile = self._sig("ob_delete_stream_profile", None, C.c_void_p, P)
 
         self.errmsg = self.dll.ob_error_get_message
         self.create_context = self.dll.ob_create_context
@@ -116,6 +139,68 @@ class ObCamera(object):
             except Exception:
                 pass
             self.pipe = None
+
+    def stream_calib(self, frame):
+        """从帧的流配置读取该路相机的真实内参与畸变系数（原生分辨率）。"""
+        e = self._err()
+        prof = self.frame_profile(frame, C.byref(e))
+        if not prof:
+            return None
+        try:
+            e = self._err()
+            intr = self.vs_intrinsic(prof, C.byref(e))
+            e = self._err()
+            dist = self.vs_distortion(prof, C.byref(e))
+        finally:
+            self.del_profile(prof, C.byref(self._err()))
+        model = int(dist.model)
+        if int(intr.width) <= 0 or float(intr.fx) <= 0:
+            return None
+        return {
+            "width": int(intr.width), "height": int(intr.height),
+            "fx": round(float(intr.fx), 3), "fy": round(float(intr.fy), 3),
+            "cx": round(float(intr.cx), 3), "cy": round(float(intr.cy), 3),
+            "distortion": {
+                "model": DISTORTION_MODELS[model] if 0 <= model < len(DISTORTION_MODELS) else str(model),
+                "k1": round(float(dist.k1), 8), "k2": round(float(dist.k2), 8),
+                "k3": round(float(dist.k3), 8), "k4": round(float(dist.k4), 8),
+                "k5": round(float(dist.k5), 8), "k6": round(float(dist.k6), 8),
+                "p1": round(float(dist.p1), 8), "p2": round(float(dist.p2), 8),
+            },
+        }
+
+
+def build_calib(cam, parts):
+    """把四路 SDK 内参整理成可落盘的标定记录（含缩放到落盘分辨率的内参）。"""
+    cams = []
+    for i, (sensor, _ft, name) in enumerate(config.CAMERAS):
+        info = parts.get(i)
+        if not info:
+            continue
+        scale = float(config.CAM_PREVIEW_WIDTH) / max(1, info["width"])
+        cams.append({
+            "camera": i,
+            "stream_name": name,
+            "sensor": sensor,
+            "intrinsic": {k: info[k] for k in ("width", "height", "fx", "fy", "cx", "cy")},
+            "distortion": info["distortion"],
+            "scaled_intrinsic": {
+                "width": config.CAM_PREVIEW_WIDTH,
+                "height": int(round(info["height"] * scale)),
+                "fx": round(info["fx"] * scale, 3),
+                "fy": round(info["fy"] * scale, 3),
+                "cx": round(info["cx"] * scale, 3),
+                "cy": round(info["cy"] * scale, 3),
+            },
+        })
+    return {
+        "schema": "ego-camera-calib-v1",
+        "source": "orbbec-sdk",
+        "device": {"name": cam.name, "sn": cam.sn},
+        "read_at": util.now_iso(),
+        "note": "intrinsic/distortion 为设备原生分辨率下的真实参数；scaled_intrinsic 按落盘宽度等比缩放",
+        "cameras": cams,
+    }
 
 
 def encode_jpeg(raw, width=config.CAM_PREVIEW_WIDTH, quality=config.CAM_PREVIEW_QUALITY):
@@ -189,6 +274,7 @@ class CameraSource(threading.Thread):
         self.hz_counter = [[0, time.time()] for _ in config.CAMERAS]
         self.last_fid = [None] * len(config.CAMERAS)
         self.drops = [0] * len(config.CAMERAS)
+        self.calib = None
 
     def run(self):
         bin_dir = util.find_orbbec_bin()
@@ -223,6 +309,8 @@ class CameraSource(threading.Thread):
                              last_camera_at=[0.0] * len(config.CAMERAS))
                 util.log("头环四目视频流已启动")
                 backoff = 2.0  # 连上后退避复位
+                self.calib = None
+                parts = {}
                 while True:
                     e = cam._err()
                     fs = cam.wait_frameset(cam.pipe, 1000, C.byref(e))
@@ -243,8 +331,15 @@ class CameraSource(threading.Thread):
                             raw = C.string_at(ptr, size)
                             encoders[i].submit(raw, int(fid), int(ts), now)
                             self._count(i, int(fid), now)
+                        if self.calib is None and i not in parts:
+                            info = cam.stream_calib(frame)
+                            if info:
+                                parts[i] = info
                         cam.del_frame(frame, C.byref(cam._err()))
                     cam.del_frame(fs, C.byref(cam._err()))
+                    if self.calib is None and len(parts) == len(config.CAMERAS):
+                        self.calib = build_calib(cam, parts)
+                        self._save_calib(self.calib)
             except Exception as e:
                 util.log("相机异常:", str(e))
                 state.update(camera_ok=False, camera_message="头环不可用: %s" % str(e),
@@ -258,6 +353,17 @@ class CameraSource(threading.Thread):
                 util.log("%.1fs 后重试相机..." % backoff)
                 time.sleep(backoff)
                 backoff = min(backoff * 1.5, 10.0)  # 指数退避，上限 10s
+
+    def _save_calib(self, calib):
+        util.write_json(config.CAMERA_CALIB_FILE, calib)
+        state.update(camera_calibration=calib)
+        for c in calib.get("cameras") or []:
+            it, d = c["intrinsic"], c["distortion"]
+            util.log("内参 CAM%d %s: %dx%d fx=%.1f fy=%.1f cx=%.1f cy=%.1f · 畸变 %s "
+                     "k1=%.5f k2=%.5f k3=%.5f p1=%.5f p2=%.5f" % (
+                         c["camera"], c["stream_name"], it["width"], it["height"],
+                         it["fx"], it["fy"], it["cx"], it["cy"], d["model"],
+                         d["k1"], d["k2"], d["k3"], d["p1"], d["p2"]))
 
     def _count(self, i, fid, now):
         state.update(last_camera_at=_replace_at(i, now))

@@ -244,6 +244,7 @@ class App(object):
                 "alerts": live_alerts(),
                 "tracking": tracking_state(settings, frame),
                 "hand_in_frame": hand_in_frame(frame, settings),
+                "camera_calibration": state.get_state().get("camera_calibration"),
                 "ws_port": self.ws_port,
                 "data_dir": config.DATA_DIR,
                 "version": "1.0.0",
