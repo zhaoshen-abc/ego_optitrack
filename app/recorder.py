@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from . import config, state, util
+from . import config, handeye, state, util
 from .avi import MjpegAviWriter
 
 CAM_NAMES = [c[2] for c in config.CAMERAS]
@@ -168,6 +168,14 @@ class Recorder(object):
             ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None)
             if ext:
                 util.write_json(os.path.join(root, "calibration", "camera_extrinsic.json"), ext)
+            # 头眼标定随本次录制落盘（未选用时写 null）
+            try:
+                self.meta["handeye"] = handeye.snapshot_to(
+                    os.path.join(root, "calibration", "handeye.json"))
+                util.write_json(os.path.join(root, "metadata.json"), self.meta)
+            except Exception as e:
+                util.log("头眼标定快照失败:", repr(e))
+                self.meta["handeye"] = None
             self.mocap_fh = open(os.path.join(root, "mocap", "frames.jsonl"), "w",
                                  encoding="utf-8", buffering=1024 * 256)
             self.mocap_last_flush = time.time()

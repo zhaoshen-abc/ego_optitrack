@@ -7,7 +7,7 @@ import os
 import shutil
 import threading
 
-from . import config, util
+from . import config, handeye, util
 
 CACHE = {}
 CACHE_LOCK = threading.Lock()
@@ -230,14 +230,23 @@ def frame_message(sid, t, request_id=None):
             "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"),
         }
 
-    row = _mocap_frame(entry, t)
+    # 头眼标定含固定时偏：位姿按 t + offset 取，图像时间 t 保持不变
+    offset = 0.0
+    item = handeye.active()
+    if item:
+        try:
+            offset = float(item.get("offset_ms") or 0.0) / 1000.0
+        except (TypeError, ValueError):
+            offset = 0.0
+    row = _mocap_frame(entry, t + offset)
     if row:
         rigids = {rid: {"p": rb.get("p"), "q": rb.get("q"), "track": bool(rb.get("track"))}
                   for rid, rb in (row.get("rigids") or {}).items()}
         yield {
             "type": "replay.pose",
             "session_id": sid,
-            "t": row.get("t"),
+            "t": round(t, 4),
+            "mocap_t": row.get("t"),
             "frame": row.get("frame"),
             "rigids": rigids,
             "hands": row.get("hands") or [],

@@ -8,7 +8,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import analysis, config, hub, sessions, state, tasks, util
+from . import analysis, config, handeye, hub, sessions, state, tasks, util
 from .recorder import RECORDER
 from .sensors.camera import CameraSource
 from .sensors.mocap import MocapSource
@@ -116,6 +116,88 @@ def hand_in_frame(frame, settings):
     return False if seen else None
 
 
+def resolve_head_rigid():
+    """头环刚体：优先按名称（头/head/helmet），其次设置绑定，最后取当前可跟踪者。"""
+    settings = config.load_settings()
+    st = state.get_state()
+    rigids = st.get("rigids") or []
+    ids = {str(r.get("id")) for r in rigids}
+    for r in rigids:
+        name = str(r.get("name") or "").lower()
+        if "头" in name or "head" in name or "helmet" in name:
+            return r.get("id")
+    rid = settings.get("head_rigid")
+    if rid is not None and str(rid) in ids:
+        return rid
+    frame = st.get("latest_mocap") or {}
+    for key, rb in (frame.get("rigids") or {}).items():
+        if rb and rb.get("track") and rb.get("p"):
+            return int(key)
+    return None
+
+
+def overlay_payload(sid=None):
+    """前端投影所需的全部参数：标定、cam0→cam_i 外参、480 宽内参。
+
+    指定 session 时优先用该数据归档时的头眼标定（calibration/handeye.json），
+    旧数据没有快照则回退到当前选中的标定。
+    """
+    calib = state.get_state().get("camera_calibration") or \
+        util.read_json(config.CAMERA_CALIB_FILE, None) or {}
+    ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None) or {}
+    intrinsics = {}
+    for cam in calib.get("cameras") or []:
+        info = cam.get("scaled_intrinsic") or cam.get("intrinsic")
+        if not info:
+            continue
+        try:
+            i = int(cam.get("camera"))
+        except (TypeError, ValueError):
+            continue
+        intrinsics[i] = {k: info.get(k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
+    cameras = {}
+    for key, ce in (ext.get("cameras") or {}).items():
+        try:
+            i = int(key)
+        except (TypeError, ValueError):
+            continue
+        if i not in intrinsics:
+            continue
+        rot = [float(v) for v in (ce.get("rot") or [1, 0, 0, 0, 1, 0, 0, 0, 1])]
+        trans = [float(v) for v in (ce.get("trans") or [0, 0, 0])]
+        R = [rot[0:3], rot[3:6], rot[6:9]]
+        # 文件里是 p_cam0 = R·p_src + t，求逆得到 cam0 → cam_i
+        Rt = [[R[j][k] for j in range(3)] for k in range(3)]
+        ti = [-sum(R[j][k] * trans[j] for j in range(3)) for k in range(3)]
+        cameras[str(i)] = {
+            "rot": [round(v, 10) for row in Rt for v in row],
+            "trans": [round(v, 4) for v in ti],
+            "intrinsic": intrinsics[i],
+        }
+    item = None
+    if sid:
+        snap = util.read_json(os.path.join(config.SESSIONS_DIR, str(sid),
+                                          "calibration", "handeye.json"), None)
+        if snap and snap.get("T_cam0_head"):
+            item = {"id": snap.get("id"), "name": snap.get("name") or "Session 标定",
+                    "offset_ms": snap.get("offset_ms"),
+                    "T_cam0_head": snap.get("T_cam0_head"), "source": "session"}
+    if item is None:
+        item = handeye.active()
+        if item:
+            item = {"id": item.get("id"), "name": item.get("name") or "",
+                    "offset_ms": item.get("offset_ms"),
+                    "T_cam0_head": item.get("T_cam0_head"), "source": "active"}
+    he = None
+    if item:
+        he = {"id": item.get("id"), "name": item.get("name") or "",
+              "offset_ms": item.get("offset_ms"),
+              "T_cam0_head": item.get("T_cam0_head"),
+              "source": item.get("source") or "active"}
+    return {"reference": "cam0", "handeye": he, "cameras": cameras,
+            "head_rigid": resolve_head_rigid()}
+
+
 # --------------------------------------------------------------------- 应用
 class App(object):
     def start(self):
@@ -181,6 +263,7 @@ class App(object):
                         hub.Hub.broadcast({
                             "type": "mocap.pose",
                             "t": frame.get("t"),
+                            "host": frame.get("host"),
                             "frame": frame.get("frame"),
                             "rigids": rigids,
                             "hands": hands,
@@ -257,6 +340,20 @@ class App(object):
             if method == "POST":
                 return config.save_settings(body)
             return config.load_settings()
+        if path == "/api/handeye":
+            return {"active": handeye.active_id(), "items": handeye.list_items()}
+        if path == "/api/handeye/import" and method == "POST":
+            record = handeye.import_item(body.get("name") or "", body.get("text") or "",
+                                         body.get("note") or "")
+            if body.get("select", True):
+                handeye.select(record["id"])
+            return record
+        if path == "/api/handeye/select" and method == "POST":
+            return handeye.select(body.get("id"))
+        if path == "/api/handeye/delete" and method == "POST":
+            return handeye.delete(body.get("id"))
+        if path == "/api/overlay":
+            return overlay_payload(query.get("session"))
         if path == "/api/tasks":
             if method == "POST":
                 return tasks.create_task(body)

@@ -49,17 +49,12 @@
 
       <div class="capture-body">
         <div class="capture-left">
-          <div id="rec-preview-note" class="rec-note hidden">
-            <span class="rec-note-dot"></span>
-            <div>
-              <strong>录制中：四目实时预览已暂停</strong>
-              <div class="rec-note-sub">画面会停留在最后一帧，但四路视频仍在完整写入本地。
-                暂停实时传输是为了降低通信传输压力、避免抢占带宽影响录制稳定性；结束录制后会自动恢复。</div>
-            </div>
-          </div>
           <div class="cam-wrap">
+            <div class="cam-tools">
+              <label class="chk"><input type="checkbox" id="cap-overlay"> 显示手部投影</label>
+              <span id="cap-overlay-info" class="hint"></span>
+            </div>
             <div id="cam-grid" class="cam-grid"></div>
-            <div id="cam-frozen" class="cam-frozen hidden"><span>录制中 · 实时预览已暂停</span></div>
           </div>
           <div class="mocap-panel">
             <div class="mocap-head">
@@ -190,6 +185,21 @@
             <label>cy<input id="s-cy" type="number" step="0.1"></label>
           </div>
           <label>头环 → 相机 4×4 变换（行优先，逗号分隔）<textarea id="s-ext" rows="4"></textarea></label>
+        </div>
+        <div class="card full">
+          <div class="card-title">头眼标定</div>
+          <div id="he-list" class="he-list"><div class="empty">尚无标定，请导入</div></div>
+          <div class="card-title" style="margin-top:16px">导入标定</div>
+          <div class="he-import">
+            <label>选择 JSON 文件<input id="he-file" type="file" accept=".json"></label>
+            <label>名称<input id="he-name" placeholder="例如：旧外参+旧时偏 (000010)"></label>
+            <label class="full">粘贴 JSON 或 4×4 矩阵<textarea id="he-text" rows="4"
+              placeholder='{"T_cam0_head": [[...]], "offset_ms": 27.02}'></textarea></label>
+          </div>
+          <div class="actions" style="margin-top:10px">
+            <button id="btn-he-import" class="btn primary">导入标定</button>
+            <span class="hint" id="he-hint"></span>
+          </div>
         </div>
       </div>
       <div class="actions">

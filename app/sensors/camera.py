@@ -365,15 +365,14 @@ class CamEncoder(threading.Thread):
                         self.cond.wait()
                     raw, fid, ts_us, host = self.queue.popleft()
                 capturing = RECORDER.capturing
+                # 预览帧始终编码一份：录制时既作为回放预览副本，也用于实时叠加显示
+                jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
+                                  config.CAM_PREVIEW_QUALITY)
                 if capturing:
-                    # 录制：原始 MJPG 直存全分辨率，另出一份 480 宽预览供回放使用
-                    small = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
-                                        config.CAM_PREVIEW_QUALITY)
+                    # 录制：原始 MJPG 直存全分辨率，另存 480 宽预览供回放使用
                     full = raw if raw[:2] == b"\xff\xd8" else encode_jpeg(
                         raw, config.CAM_W, config.CAM_REC_QUALITY)
-                    RECORDER.add_camera(self.index, full, small, fid, ts_us, host)
-                    continue
-                jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH, config.CAM_PREVIEW_QUALITY)
+                    RECORDER.add_camera(self.index, full, jpg, fid, ts_us, host)
                 if host - self.last_preview < config.CAM_PREVIEW_INTERVAL:
                     continue
                 self.last_preview = host
@@ -384,6 +383,7 @@ class CamEncoder(threading.Thread):
                     "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"),
                     "frame_id": int(fid),
                     "t": round(host - RECORDER.epoch, 3),
+                    "host": round(host, 6),
                 })
             except Exception as e:
                 util.log("相机 %d 编码异常（丢弃）:" % self.index, str(e))
