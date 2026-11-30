@@ -24,6 +24,11 @@ class ObFloat3D(C.Structure):
     _fields_ = [("x", C.c_float), ("y", C.c_float), ("z", C.c_float)]
 
 
+class ObExtrinsic(C.Structure):
+    """对应 SDK 的 ob_extrinsic：3x3 旋转矩阵 + 平移（mm）。"""
+    _fields_ = [("rot", C.c_float * 9), ("trans", C.c_float * 3)]
+
+
 class ObIntrinsic(C.Structure):
     """对应 SDK 的 ob_camera_intrinsic。"""
     _fields_ = [("fx", C.c_float), ("fy", C.c_float),
@@ -84,6 +89,15 @@ class ObCamera(object):
         s("ob_frameset_get_count", C.c_uint32, C.c_void_p, P)
         s("ob_frameset_get_frame_by_index", C.c_void_p, C.c_void_p, C.c_uint32, P)
         s("ob_frame_get_type", C.c_int, C.c_void_p, P)
+        s("ob_pipeline_get_stream_profile_list", C.c_void_p, C.c_void_p, C.c_int, P)
+        s("ob_stream_profile_list_get_video_stream_profile", C.c_void_p, C.c_void_p,
+          C.c_int, C.c_int, C.c_int, C.c_int, P)
+        s("ob_stream_profile_list_get_accel_stream_profile", C.c_void_p, C.c_void_p,
+          C.c_int, C.c_int, P)
+        s("ob_stream_profile_list_get_gyro_stream_profile", C.c_void_p, C.c_void_p,
+          C.c_int, C.c_int, P)
+        s("ob_stream_profile_list_get_profile", C.c_void_p, C.c_void_p, C.c_int, P)
+        s("ob_stream_profile_get_extrinsic_to", ObExtrinsic, C.c_void_p, C.c_void_p, P)
         s("ob_frame_get_data_size", C.c_uint32, C.c_void_p, P)
         s("ob_frame_get_data", C.POINTER(C.c_ubyte), C.c_void_p, P)
         s("ob_frame_get_index", C.c_uint64, C.c_void_p, P)
@@ -118,6 +132,12 @@ class ObCamera(object):
         self.frameset_count = self.dll.ob_frameset_get_count
         self.frameset_at = self.dll.ob_frameset_get_frame_by_index
         self.frame_type = self.dll.ob_frame_get_type
+        self.get_profile_list = self.dll.ob_pipeline_get_stream_profile_list
+        self.video_profile = self.dll.ob_stream_profile_list_get_video_stream_profile
+        self.accel_profile = self.dll.ob_stream_profile_list_get_accel_stream_profile
+        self.gyro_profile = self.dll.ob_stream_profile_list_get_gyro_stream_profile
+        self.profile_at = self.dll.ob_stream_profile_list_get_profile
+        self.extrinsic_to = self.dll.ob_stream_profile_get_extrinsic_to
         self.frame_size = self.dll.ob_frame_get_data_size
         self.frame_data = self.dll.ob_frame_get_data
         self.frame_index = self.dll.ob_frame_get_index
@@ -163,6 +183,72 @@ class ObCamera(object):
         self.start_pipeline(self.pipe, cfg, C.byref(e))
         if e:
             raise RuntimeError("启动四目视频流失败: %s" % self.errmsg(e))
+        self.extrinsic = self._read_extrinsics()
+        if self.extrinsic:
+            util.write_json(config.CAMERA_EXTRINSIC_FILE, self.extrinsic)
+            util.log("外参已读取：%d 路相机 + IMU %s（参考 cam0）"
+                     % (len(self.extrinsic["cameras"]),
+                        "/".join(sorted(self.extrinsic["imu"])) or "无"))
+
+    def _read_extrinsics(self):
+        """读取四目之间及 IMU→cam0 的外参（SDK 出厂标定）。"""
+        ext = {"schema": "ego-camera-extrinsic-v1",
+               "source": "orbbec-sdk",
+               "reference": "cam0",
+               "note": "rot 为 3x3 行优先旋转矩阵，trans 平移单位 mm，表示 source→cam0",
+               "cameras": {}, "imu": {}}
+        profs = {}
+        for i, (sensor, _ft, _name) in enumerate(config.CAMERAS):
+            lst = self.get_profile_list(self.pipe, sensor, C.byref(self._err()))
+            if not lst:
+                continue
+            p = self.video_profile(lst, config.CAM_W, config.CAM_H,
+                                   config.CAM_FPS, 5, C.byref(self._err()))
+            if not p:
+                p = self.profile_at(lst, 0, C.byref(self._err()))
+            if p:
+                profs[i] = p
+        ref = profs.get(0)
+        if not ref:
+            return None
+        for i, p in sorted(profs.items()):
+            if i == 0:
+                ext["cameras"]["0"] = {"rot": [1, 0, 0, 0, 1, 0, 0, 0, 1],
+                                       "trans": [0, 0, 0], "identity": True}
+                continue
+            e = self._err()
+            x = self.extrinsic_to(p, ref, C.byref(e))
+            if e:
+                util.log("相机 %d→cam0 外参读取失败: %s" % (i, self.errmsg(e)))
+                continue
+            ext["cameras"][str(i)] = {
+                "rot": [round(float(v), 8) for v in x.rot],
+                "trans": [round(float(v), 4) for v in x.trans],
+            }
+        for sensor, kind, getter, fs, rate in (
+                (4, "accel", self.accel_profile, config.IMU_ACCEL_FS, config.IMU_RATE),
+                (5, "gyro", self.gyro_profile, config.IMU_GYRO_FS, config.IMU_RATE)):
+            if not config.IMU_ENABLED:
+                continue
+            lst = self.get_profile_list(self.pipe, sensor, C.byref(self._err()))
+            if not lst:
+                continue
+            p = getter(lst, fs, rate, C.byref(self._err()))
+            if not p:
+                p = self.profile_at(lst, 0, C.byref(self._err()))
+            if not p:
+                continue
+            e = self._err()
+            x = self.extrinsic_to(p, ref, C.byref(e))
+            if e:
+                util.log("IMU %s→cam0 外参读取失败: %s" % (kind, self.errmsg(e)))
+                continue
+            ext["imu"][kind] = {
+                "rot": [round(float(v), 8) for v in x.rot],
+                "trans": [round(float(v), 4) for v in x.trans],
+            }
+        ext["read_at"] = util.now_iso()
+        return ext
 
     def stop(self):
         if self.pipe:

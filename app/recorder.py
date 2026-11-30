@@ -165,6 +165,9 @@ class Recorder(object):
             calib = state.get_state().get("camera_calibration")
             if calib:
                 util.write_json(os.path.join(root, "calibration", "camera_calibration.json"), calib)
+            ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None)
+            if ext:
+                util.write_json(os.path.join(root, "calibration", "camera_extrinsic.json"), ext)
             self.mocap_fh = open(os.path.join(root, "mocap", "frames.jsonl"), "w",
                                  encoding="utf-8", buffering=1024 * 256)
             self.mocap_last_flush = time.time()

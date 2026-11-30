@@ -5,14 +5,24 @@ if not exist "data\logs" mkdir "data\logs"
 set "BOOT=data\logs\boot.log"
 echo [%date% %time%] launcher start>> "%BOOT%"
 
-rem ---------- existing instance? ----------
-powershell -NoProfile -Command "try{(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1',8899);exit 0}catch{exit 1}" >nul 2>nul
-if !errorlevel! equ 0 (
-  echo [%date% %time%] already running, open browser>> "%BOOT%"
-  start "" "http://127.0.0.1:8899/"
-  timeout /t 2 /nobreak >nul
-  exit /b 0
+rem ---------- force restart: kill existing service ----------
+echo ============================================================
+echo   [WARN] Force restart: any running service will be killed,
+echo          and a recording in progress will be stopped.
+echo ============================================================
+echo [%date% %time%] force restart: stopping old service>> "%BOOT%"
+powershell -NoProfile -Command "$p=@(); $p+=(Get-CimInstance Win32_Process -Filter 'Name=''python.exe''' | Where-Object { $_.CommandLine -like '*app.server*' } | Select-Object -ExpandProperty ProcessId); $p+=(Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess); $p=$p | Where-Object { $_ } | Sort-Object -Unique; foreach ($procId in $p) { try { Stop-Process -Id $procId -Force -ErrorAction Stop; Write-Output ('killed pid ' + $procId) } catch {} }" >> "%BOOT%" 2>&1
+
+rem wait up to 10s for the port to be released
+for /L %%n in (1,1,10) do (
+  powershell -NoProfile -Command "try{(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1',8899);exit 0}catch{exit 1}" >nul 2>nul
+  if !errorlevel! neq 0 goto ports_free
+  timeout /t 1 /nobreak >nul
 )
+echo [%date% %time%] WARN port 8899 still in use>> "%BOOT%"
+
+:ports_free
+echo [%date% %time%] old service stopped>> "%BOOT%"
 
 rem ---------- pick a working python ----------
 set "PY="

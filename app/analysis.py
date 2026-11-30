@@ -75,6 +75,25 @@ def _tracked_ratio(mocap, rid):
     return ok / total if total else 0.0
 
 
+def hand_sides(row):
+    """从 hands（customSkeleton 灵巧手）按名称分出左右手骨骼列表。"""
+    out = {}
+    for hd in row.get("hands") or []:
+        bones = hd.get("bones") or []
+        if not bones:
+            continue
+        nm = str(hd.get("name") or "").lower()
+        if "左" in nm or "left" in nm:
+            side = "left"
+        elif "右" in nm or "right" in nm:
+            side = "right"
+        else:
+            continue
+        if side not in out:
+            out[side] = bones
+    return out
+
+
 def resolve_head_rigid(meta, mocap):
     """录制时的绑定可能过期（刚体编号在动捕软件里变过），按名称/跟踪比例自动纠正。"""
     bound = (meta.get("rigid_roles") or {}).get("head")
@@ -176,6 +195,7 @@ def analyze_session(root, meta):
     # ---- 2. 每帧姿态（以 cam0 时间轴为准，30fps）
     timeline = cam0_times or ([m["t"] for m in mocap][::4] if mocap else [])
     head_frames, left_frames, right_frames, spatial = [], [], [], []
+    joint_frames = {"left": [], "right": []}
     left_in_frame = 0
     marker_missing = 0
     marker_total = 0
@@ -192,6 +212,24 @@ def analyze_session(root, meta):
         hp, hq, hvalid = rigid_pose(row, head_id)
         lp, lq, lvalid = rigid_pose(row, left_id)
         rp, rq, rvalid = rigid_pose(row, right_id)
+        # 手部骨骼（customSkeleton）：腕关节充当 30fps 手部位姿，22 关节全量输出
+        hb = hand_sides(row)
+        if hb.get("left") and not lvalid:
+            lp = hb["left"][0].get("p")
+            lq = hb["left"][0].get("q")
+            lvalid = bool(lp and lq)
+        if hb.get("right") and not rvalid:
+            rp = hb["right"][0].get("p")
+            rq = hb["right"][0].get("q")
+            rvalid = bool(rp and rq)
+        for side in ("left", "right"):
+            joints = hb.get(side) or []
+            joint_frames[side].append({
+                "frame": i, "t": round(t, 4), "mocap_frame": row.get("frame"),
+                "valid": bool(joints),
+                "joints": [{"id": j.get("id"), "name": j.get("name"),
+                            "p": j.get("p"), "q": j.get("q")} for j in joints],
+            })
         head_frames.append({"frame": i, "t": round(t, 4), "mocap_frame": row.get("frame"),
                             "valid": hvalid, "position": hp, "quaternion": hq})
         left_frames.append({"frame": i, "t": round(t, 4), "mocap_frame": row.get("frame"),
@@ -238,9 +276,28 @@ def analyze_session(root, meta):
                 left_in_frame += 1
 
     write_pose_file(os.path.join(root, "hand_gt", "left_hand_pose.json"),
-                    "left", left_id, left_frames)
+                    "left", left_id, left_frames,
+                    "customSkeleton" if any(f["valid"] for f in joint_frames["left"])
+                    else "rigid")
     write_pose_file(os.path.join(root, "hand_gt", "right_hand_pose.json"),
-                    "right", right_id, right_frames)
+                    "right", right_id, right_frames,
+                    "customSkeleton" if any(f["valid"] for f in joint_frames["right"])
+                    else "rigid")
+    for side in ("left", "right"):
+        names = []
+        for f in joint_frames[side]:
+            if f["joints"]:
+                names = [j["name"] for j in f["joints"]]
+                break
+        util.write_json(os.path.join(root, "hand_gt", "%s_hand_joints.json" % side), {
+            "schema": "ego-hand-joints-v1",
+            "side": side,
+            "fps": config.CAM_FPS,
+            "joint_count": len(names),
+            "joint_names": names,
+            "note": "手部关节位姿（骨骼坐标，单位 mm，四元数 x,y,z,w）",
+            "frames": joint_frames[side],
+        })
     write_pose_file(os.path.join(root, "head_pose", "head_pose.json"),
                     "head", head_id, head_frames)
     util.write_json(os.path.join(root, "alignment", "spatial_alignment.json"), {
@@ -369,11 +426,12 @@ def project_inside(cam_p, intr):
             intr["height"] * margin <= v <= intr["height"] * (1 - margin))
 
 
-def write_pose_file(path, side, rid, frames):
+def write_pose_file(path, side, rid, frames, source="rigid"):
     util.write_json(path, {
         "schema": "ego-pose-v1",
         "side": side,
         "rigid_id": rid,
+        "source": source,
         "fps": config.CAM_FPS,
         "frames": frames,
     })

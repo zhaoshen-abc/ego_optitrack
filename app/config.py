@@ -12,6 +12,7 @@ EXPORT_DIR = os.path.join(DATA_DIR, "exports")
 TASKS_FILE = os.path.join(DATA_DIR, "tasks.json")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 CAMERA_CALIB_FILE = os.path.join(DATA_DIR, "camera_calibration.json")
+CAMERA_EXTRINSIC_FILE = os.path.join(DATA_DIR, "camera_extrinsic.json")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 
 HTTP_PORTS = [8899, 8900, 8901, 8902]
