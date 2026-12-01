@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""录制器：管理 Session 目录、动捕 JSONL、四路 AVI、暂停/结束与后处理。"""
+"""录制器：管理 Episode 目录、动捕 JSONL、四路 AVI、开始/结束与后处理。"""
 import json
 import os
+import re
 import threading
 import time
 
@@ -45,27 +46,42 @@ def finish_avi(root, name, writer):
         util.log("写视频索引失败:", repr(e))
 
 
-def next_session_id():
+def slugify(text):
+    """把任务名变成文件系统友好的 job_slug。"""
+    if not text:
+        return "untitled"
+    s = text.strip().lower()
+    s = re.sub(r"[^\w\s\-]", "", s, flags=re.UNICODE)   # 去掉非字母数字空格和连字符（中文保留）
+    s = re.sub(r"[\s_]+", "-", s)
+    s = s.strip("-")[:40]
+    return s or "untitled"
+
+
+def next_episode(job_name):
+    """在 data/episodes/<job_name_slug>/ 下生成下一个 episode_NNNN 编号。"""
     config.ensure_dirs()
+    slug = slugify(job_name)
+    root = os.path.join(config.EPISODES_DIR, slug)
+    os.makedirs(root, exist_ok=True)
     max_no = 0
-    for name in os.listdir(config.SESSIONS_DIR):
-        if name.startswith("session_"):
+    for name in os.listdir(root):
+        if name.startswith("episode_"):
             try:
                 max_no = max(max_no, int(name.split("_")[1]))
             except Exception:
                 pass
-    return "session_%06d" % (max_no + 1)
+    return slug, "episode_%06d" % (max_no + 1)
 
 
 class Recorder(object):
     def __init__(self):
         self.lock = threading.RLock()
-        self.mode = "idle"          # idle / recording / paused
-        self.sid = None
-        self.dir = None
+        self.mode = "idle"          # idle / recording（已去掉 paused）
+        self.eid = None             # 当前 episode id
+        self.job = None             # 当前 job slug
+        self.dir = None             # episode 目录
         self.meta = {}
-        self.t_offset = 0.0
-        self.seg_start = None
+        self.start_host = None
         self.mocap_fh = None
         self.mocap_count = 0
         self.mocap_last_flush = 0.0
@@ -78,30 +94,29 @@ class Recorder(object):
         self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
         self.epoch = time.time()
         self.last_error = ""
-        self.segment = 0
 
     # ------------------------------------------------------------------ 状态
     @property
     def recording(self):
-        return self.mode in ("recording", "paused")
+        return self.mode == "recording"
 
     @property
     def capturing(self):
         return self.mode == "recording"
 
-    def session_time(self, host):
+    def elapsed(self):
         with self.lock:
-            if self.seg_start is None:
-                return self.t_offset
-            return self.t_offset + max(0.0, host - self.seg_start)
+            if self.start_host is None:
+                return 0.0
+            return max(0.0, time.time() - self.start_host)
 
     def status(self):
         with self.lock:
-            elapsed = self.session_time(time.time()) if self.recording else 0.0
             return {
                 "state": self.mode,
-                "session_id": self.sid,
-                "elapsed": round(elapsed, 2),
+                "episode_id": self.eid,
+                "job_name": self.job,
+                "elapsed": round(self.elapsed(), 2),
                 "mocap_frames": self.mocap_count,
                 "camera_frames": {str(i): len(v) for i, v in self.cam_times.items()},
             }
@@ -111,30 +126,29 @@ class Recorder(object):
         with self.lock:
             if self.recording:
                 raise RuntimeError("正在录制中")
-            sid = next_session_id()
-            root = os.path.join(config.SESSIONS_DIR, sid)
+            job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled")
+            root = os.path.join(config.EPISODES_DIR, job_slug, eid)
             for sub in ("rgb", "hand_gt", "head_pose", "calibration", "alignment",
                         "quality", "mocap"):
                 os.makedirs(os.path.join(root, sub), exist_ok=True)
-            self.sid = sid
+            self.job = job_slug
+            self.eid = eid
             self.dir = root
             self.mode = "recording"
-            self.t_offset = 0.0
-            self.seg_start = time.time()
-            self.epoch = self.seg_start
+            self.start_host = time.time()
+            self.epoch = self.start_host
             self.mocap_count = 0
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
             self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
             self.cam_writers = {}
             self.cam_preview = {}
             self.last_error = ""
-            self.segment = 0
             settings = config.load_settings()
             self.meta = {
-                "schema": "ego-session-v1",
+                "schema": "ego-episode-v1",
+                "job_name": job_slug,
+                "episode_id": eid,
                 "task_snapshot": dict(task),
-                "segments": [{"segment": 0, "host_start": self.seg_start, "host_end": None}],
-                "session_id": sid,
                 "task_id": task.get("id"),
                 "task_name": task.get("name") or "",
                 "operator_id": operator,
@@ -176,7 +190,6 @@ class Recorder(object):
             ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None)
             if ext:
                 util.write_json(os.path.join(root, "calibration", "camera_extrinsic.json"), ext)
-            # 头眼标定随本次录制落盘（未选用时写 null）
             try:
                 self.meta["handeye"] = handeye.snapshot_to(
                     os.path.join(root, "calibration", "handeye.json"))
@@ -191,43 +204,17 @@ class Recorder(object):
             self.imu_fh = open(os.path.join(root, "mocap", "imu.jsonl"), "w",
                                encoding="utf-8", buffering=1024 * 64)
             self.imu_last_flush = time.time()
-            state.update(recording=True, recording_session=sid)
-            util.log("开始录制", sid, self.meta["task_name"], operator, device)
-            return sid
-
-    # ------------------------------------------------------------------ 暂停/继续
-    def pause(self):
-        with self.lock:
-            if self.mode != "recording":
-                raise RuntimeError("当前没有进行中的录制")
-            self.t_offset = self.session_time(time.time())
-            self.meta["segments"][-1]["host_end"] = time.time()
-            self.seg_start = None
-            self.mode = "paused"
-            state.update(recording=True)
-            util.log("暂停录制", self.sid)
-            return self.status()
-
-    def resume(self):
-        with self.lock:
-            if self.mode != "paused":
-                raise RuntimeError("当前不处于暂停状态")
-            self.seg_start = time.time()
-            self.segment += 1
-            self.meta["segments"].append({"segment": self.segment,
-                                         "host_start": self.seg_start, "host_end": None})
-            self.mode = "recording"
-            util.log("继续录制", self.sid)
-            return self.status()
+            state.update(recording=True, recording_episode=eid)
+            util.log("开始录制", eid, self.meta["task_name"], operator, device)
+            return eid
 
     # ------------------------------------------------------------------ 写入
     def add_mocap(self, frame, names=None):
         with self.lock:
             if self.mode != "recording" or self.mocap_fh is None:
                 return
-            t = self.session_time(frame["host"])
+            t = max(0.0, frame["host"] - self.start_host) if self.start_host else 0.0
             row = {"frame": frame["frame"], "t": round(t, 6), "host": frame["host"],
-                   "segment": self.segment,
                    "ts_us": frame["ts_us"], "rigids": frame["rigids"],
                    "hands": frame.get("hands") or [],
                    "markers": frame.get("markers") or []}
@@ -244,12 +231,11 @@ class Recorder(object):
                 self.mocap_last_flush = now
 
     def add_imu(self, kind, x, y, z, ts_us, index, host):
-        """头环 IMU 单条样本写入 imu.jsonl（accel: m/s²，gyro: rad/s）。"""
         with self.lock:
             if self.mode != "recording" or self.imu_fh is None:
                 return
-            row = {"kind": kind, "t": round(self.session_time(host), 6),
-                   "segment": self.segment,
+            t = max(0.0, host - self.start_host) if self.start_host else 0.0
+            row = {"kind": kind, "t": round(t, 6),
                    "host": round(host, 6), "ts_us": int(ts_us), "index": int(index),
                    "x": round(x, 6), "y": round(y, 6), "z": round(z, 6)}
             try:
@@ -269,8 +255,8 @@ class Recorder(object):
         with self.lock:
             if self.mode != "recording":
                 return
-            # Encoder queues can still contain frames received before start/resume.
-            if host < self.seg_start:
+            # 丢弃 start_host 之前的编码器残留帧
+            if self.start_host and host < self.start_host - 0.05:
                 return
             writer = self.cam_writers.get(index)
             if writer is None:
@@ -285,7 +271,7 @@ class Recorder(object):
                 ppath = os.path.join(self.dir, "rgb", "cam%d.preview.avi" % index)
                 pwriter = MjpegAviWriter(ppath, pw, ph, config.CAM_FPS)
                 self.cam_preview[index] = pwriter
-            t = self.session_time(host)
+            t = max(0.0, host - self.start_host) if self.start_host else 0.0
             try:
                 writer.write(jpeg)
                 pwriter.write(preview)
@@ -293,29 +279,28 @@ class Recorder(object):
                 self.last_error = "视频写盘失败: %s" % e
                 return
             self.cam_times[index].append({"frame": int(frame_id), "t": round(t, 4),
-                                          "ts_us": int(ts_us), "host": host,
-                                          "segment": self.segment})
+                                          "ts_us": int(ts_us), "host": host})
 
     # ------------------------------------------------------------------ 结束
     def stop(self):
         with self.lock:
             if not self.recording:
                 raise RuntimeError("当前没有进行中的录制")
-            self.t_offset = self.session_time(time.time())
-            if self.meta["segments"][-1]["host_end"] is None:
-                self.meta["segments"][-1]["host_end"] = time.time()
-            self.seg_start = None
+            duration = round(self.elapsed(), 3)
             self.mode = "idle"
-            sid, root, meta = self.sid, self.dir, dict(self.meta)
+            eid, job, root, meta = self.eid, self.job, self.dir, dict(self.meta)
             writers, previews = self.cam_writers, self.cam_preview
             cam_times = self.cam_times
-            duration = round(self.t_offset, 3)
             mocap_count, imu_count = self.mocap_count, self.imu_count
             end_time = util.now_iso()
             camera_drops = state.get_state().get("camera_drops")
             self.cam_writers = {}
             self.cam_preview = {}
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
+            self.eid = None
+            self.job = None
+            self.dir = None
+            self.start_host = None
             try:
                 if self.mocap_fh:
                     self.mocap_fh.flush()
@@ -330,7 +315,7 @@ class Recorder(object):
             except Exception:
                 pass
             self.imu_fh = None
-            state.update(recording=False, recording_session=None)
+            state.update(recording=False, recording_episode=None)
         for i, w in writers.items():
             finish_avi(root, "cam%d" % i, w)
         for i, w in previews.items():
@@ -356,8 +341,8 @@ class Recorder(object):
         })
         from .postprocess import enqueue
         processing = enqueue(root)
-        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧，后处理已排队" % (sid, duration, mocap_count))
-        return {"session_id": sid, "path": root, "duration": duration,
+        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧，后处理已排队" % (eid, duration, mocap_count))
+        return {"episode_id": eid, "job_name": job, "path": root, "duration": duration,
                 "quality_status": meta.get("quality_status"), "processing": processing}
 
 

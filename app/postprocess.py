@@ -1,4 +1,4 @@
-"""Persistent, serial background jobs for finalized sessions."""
+"""Persistent, serial background jobs for finalized episodes."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
@@ -36,7 +36,7 @@ def enqueue(root, patch=None):
     with _LOCK:
         meta = util.read_json(os.path.join(root, "metadata.json"), {})
         if meta.get("data_status") != "recorded":
-            raise ValueError("Only finalized recorded sessions can be queued")
+            raise ValueError("Only finalized recorded episodes can be queued")
         if busy(root):
             return status(root)
         previous = status(root)
@@ -57,7 +57,7 @@ def enqueue(root, patch=None):
 
 
 def _run(root, request):
-    from . import analysis, sessions
+    from . import analysis, episodes
     started = time.monotonic()
     job = dict(request, state="running", stage="quality", started_at=util.now_iso())
     path = os.path.join(root, "processing.json")
@@ -65,7 +65,7 @@ def _run(root, request):
     try:
         meta = util.read_json(os.path.join(root, "metadata.json"), {})
         quality = analysis.analyze_session(root, meta)
-        with sessions.META_LOCK:
+        with episodes.META_LOCK:
             current = util.read_json(os.path.join(root, "metadata.json"), {})
             current.update(quality=quality, quality_status=quality)
             util.write_json(os.path.join(root, "metadata.json"), current)
@@ -99,15 +99,21 @@ def _run(root, request):
 def recover():
     """Retry jobs persisted as queued/running after an interrupted server."""
     count = 0
-    if not os.path.isdir(config.SESSIONS_DIR):
+    if not os.path.isdir(config.EPISODES_DIR):
         return count
-    for name in os.listdir(config.SESSIONS_DIR):
-        root = os.path.join(config.SESSIONS_DIR, name)
-        saved = status(root)
-        meta = util.read_json(os.path.join(root, "metadata.json"), {})
-        if saved.get("state") in ("queued", "running") and meta.get("data_status") == "recorded":
-            enqueue(root, saved.get("config"))
-            count += 1
+    for job in os.listdir(config.EPISODES_DIR):
+        job_dir = os.path.join(config.EPISODES_DIR, job)
+        if not os.path.isdir(job_dir):
+            continue
+        for eid in os.listdir(job_dir):
+            root = os.path.join(job_dir, eid)
+            if not os.path.isdir(root):
+                continue
+            saved = status(root)
+            meta = util.read_json(os.path.join(root, "metadata.json"), {})
+            if saved.get("state") in ("queued", "running") and meta.get("data_status") == "recorded":
+                enqueue(root, saved.get("config"))
+                count += 1
     return count
 
 

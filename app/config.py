@@ -7,7 +7,7 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(ROOT, "web")
 DATA_DIR = os.path.join(ROOT, "data")
-SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
+EPISODES_DIR = os.path.join(DATA_DIR, "episodes")
 EXPORT_DIR = os.path.join(DATA_DIR, "exports")
 TASKS_FILE = os.path.join(DATA_DIR, "tasks.json")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -73,7 +73,7 @@ _SETTINGS_LOCK = threading.Lock()
 
 
 def ensure_dirs():
-    for p in (DATA_DIR, SESSIONS_DIR, EXPORT_DIR, LOG_DIR):
+    for p in (DATA_DIR, EPISODES_DIR, EXPORT_DIR, LOG_DIR):
         os.makedirs(p, exist_ok=True)
 
 

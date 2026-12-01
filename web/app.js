@@ -39,7 +39,7 @@ function goto(page) {
   S.page = page;
   $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
-  if (page === "data") loadSessions();
+  if (page === "data") loadEpisodes();
   if (page === "tasks") loadTasks();
   if (page === "settings") fillSettings();
   if (page === "capture") startMocapView(); else stopMocapView();
@@ -59,7 +59,7 @@ async function loadBootstrap() {
   fillCaptureDefaults();
   fillSettings();
   buildCamGrid();
-  await Promise.all([loadTasks(), loadSessions()]);
+  await Promise.all([loadTasks(), loadEpisodes()]);
   BOOTED = true;
 }
 
@@ -135,28 +135,24 @@ function renderMetrics(m) {
   if (m.tracking) S.tracking = m.tracking;
   const rec = m.recorder || { state: "idle", elapsed: 0 };
   S.rec = { state: rec.state, elapsed: rec.elapsed || 0, at: performance.now(),
-    sessionId: rec.session_id || "" };
+    episodeId: rec.episode_id || "", jobName: rec.job_name || "" };
 
   const badge = $("#rec-badge");
-  badge.className = "badge " + (rec.state === "recording" ? "rec"
-    : rec.state === "paused" ? "paused" : "idle");
-  badge.textContent = rec.state === "recording" ? "录制中"
-    : rec.state === "paused" ? "已暂停" : "待机";
+  badge.className = "badge " + (rec.state === "recording" ? "rec" : "idle");
+  badge.textContent = rec.state === "recording" ? "录制中" : "待机";
   const tag = $("#rec-session");
-  tag.textContent = rec.session_id || "";
-  tag.classList.toggle("hidden", !rec.session_id);
+  tag.textContent = rec.episode_id || "";
+  tag.classList.toggle("hidden", !rec.episode_id);
 
   renderChecks(m);
   renderAlerts(m.alerts || []);
-  const recording = rec.state !== "idle";
+  const recording = rec.state === "recording";
   $("#btn-start").disabled = recording || !$("#cap-task").value;
   const recBtn = $("#btn-reconnect");
   if (recBtn && !recBtn.dataset.busy) recBtn.disabled = recording;
   $("#btn-start").classList.toggle("hidden", recording);
-  $("#btn-pause").classList.toggle("hidden", rec.state !== "recording");
-  $("#btn-resume").classList.toggle("hidden", rec.state !== "paused");
   $("#btn-stop").classList.toggle("hidden", !recording);
-  $("#cap-hint").textContent = rec.state === "paused" ? "已暂停，数据不会写入" : "";
+  $("#cap-hint").textContent = "";
 }
 
 /* 采集检查：现场只需要知道“能不能继续采” */
@@ -209,8 +205,7 @@ function tickTimer() {
   let elapsed = rec.elapsed;
   if (rec.state === "recording") elapsed += (performance.now() - rec.at) / 1000;
   $("#rec-timer").textContent = fmtT(elapsed);
-  $("#rec-timer-sub").textContent = rec.state === "recording" ? "录制中"
-    : rec.state === "paused" ? "已暂停" : "未开始";
+  $("#rec-timer-sub").textContent = rec.state === "recording" ? "录制中" : "未开始";
   renderTaskBrief(elapsed);
 }
 
@@ -950,8 +945,6 @@ function renderTaskBrief(elapsed) {
 function bindUI() {
   $$(".nav-item").forEach((b) => b.addEventListener("click", () => goto(b.dataset.page)));
   $("#btn-start").addEventListener("click", startRecording);
-  $("#btn-pause").addEventListener("click", () => recordAction("pause"));
-  $("#btn-resume").addEventListener("click", () => recordAction("resume"));
   $("#btn-stop").addEventListener("click", stopRecording);
   $("#btn-reconnect").addEventListener("click", reconnectDevices);
   $("#cap-task").addEventListener("change", () => {
@@ -959,9 +952,9 @@ function bindUI() {
     renderTaskBrief(0);
   });
   $("#btn-new-task").addEventListener("click", () => openTaskForm());
-  $("#btn-refresh-data").addEventListener("click", loadSessions);
+  $("#btn-refresh-data").addEventListener("click", loadEpisodes);
   ["#f-task", "#f-operator", "#f-date", "#f-device", "#f-quality", "#f-review"]
-    .forEach((s) => $(s).addEventListener("change", loadSessions));
+    .forEach((s) => $(s).addEventListener("change", loadEpisodes));
   $("#btn-save-settings").addEventListener("click", saveSettings);
   $("#cap-overlay").addEventListener("change", (e) => toggleCapOverlay(e.target.checked));
   $("#btn-he-import").addEventListener("click", importHandeye);
@@ -1002,7 +995,7 @@ async function stopRecording() {
     const r = await API("/api/record/stop", { method: "POST", body: "{}" });
     showResult(r);
     loadTasks();
-    loadSessions();
+    loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1034,10 +1027,10 @@ function showResult(r) {
     '<div class="modal-head"><h2>录制完成</h2>' +
     '<button class="icon-btn" onclick="closeModal()">×</button></div>' +
     '<div class="modal-body"><dl class="detail-kv">' +
-    "<dt>Session</dt><dd class=\"mono\">" + esc(r.session_id) + "</dd>" +
+    "<dt>Episode</dt><dd class=\"mono\">" + esc((r.job_name || "") + "/" + (r.episode_id || "")) + "</dd>" +
     "<dt>时长</dt><dd>" + fmtDur(r.duration) + "</dd>" +
     "<dt>质检</dt><dd><span class=\"tag " + q[1] + "\">" + q[0] + "</span></dd>" +
-    "</dl><p class=\"tip\">原始数据已保存，质检和交付转换在后台进行，可继续采集。在「数据」页查看处理状态及结果。</p></div>" +
+    "</dl><p class=\"tip\">原始数据已保存。</p></div>" +
     '<div class="modal-foot"><button class="btn" onclick="closeModal()">关闭</button>' +
     '<button class="btn primary" onclick="closeModal();goto(\'data\')">查看数据</button></div>');
 }
@@ -1195,7 +1188,7 @@ async function saveTask(editId) {
 }
 
 /* ------------------------------------------------------------------ 数据 */
-async function loadSessions() {
+async function loadEpisodes() {
   const q = new URLSearchParams();
   const map = { "#f-task": "task_id", "#f-operator": "operator", "#f-date": "date",
     "#f-device": "device", "#f-quality": "quality", "#f-review": "review" };
@@ -1204,8 +1197,8 @@ async function loadSessions() {
     if (v) q.set(map[sel], v);
   });
   try {
-    const d = await API("/api/sessions?" + q.toString());
-    S.sessions = d.sessions || [];
+    const d = await API("/api/episodes?" + q.toString());
+    S.sessions = d.episodes || [];
     renderSessions();
   } catch (e) { toast("数据加载失败：" + e.message, true); }
 }
@@ -1226,15 +1219,16 @@ function renderSessions() {
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
     const r = rtag[s.review_status] || rtag.unchecked;
-    // 后处理状态：优先用 processing_state；旧 session 无 processing 时用 quality_status 推断
     let p = ["—", ""];
     if (s.processing_state) {
       p = ptag[s.processing_state] || [s.processing_state, ""];
     } else if (s.data_status === "recorded") {
-      // 自动后处理应已排队，但未排队（例如旧版本录的）—— 显示"待处理"
       p = ["未排队", ""];
     }
-    return "<tr><td class=\"mono\">" + esc(s.session_id) + "</td>" +
+    const job = s.job_name || "";
+    const eid = s.episode_id || "";
+    return "<tr><td class=\"mono\">" + esc(eid) + "</td>" +
+      "<td>" + esc(job || "—") + "</td>" +
       "<td>" + esc(s.task_name || s.task_id || "—") + "</td>" +
       "<td>" + esc(s.operator_id || "—") + "</td>" +
       "<td class=\"mono\">" + esc(s.start_time || "—") + "</td>" +
@@ -1245,18 +1239,16 @@ function renderSessions() {
       "</td>" +
       '<td><span class="tag ' + q[1] + '">' + q[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
-      '<td><button class="btn small" onclick="openSession(\'' + s.session_id + "')\">查看</button> " +
-      '<button class="btn small" onclick="exportSession(\'' + s.session_id + "')\">导出</button> " +
-      '<button class="btn small" onclick="exportDelivery(\'' + s.session_id + "')\">交付后处理</button> " +
-      '<button class="btn small danger" onclick="deleteSession(\'' + s.session_id + "')\">删除</button></td></tr>";
+      '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
+      '<button class="btn small" onclick="exportSession(\'' + job + "','" + eid + "')\">导出</button> " +
+      '<button class="btn small" onclick="exportDelivery(\'' + job + "','" + eid + "')\">交付后处理</button> " +
+      '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
-  // 后台处理中的 session 每 2 秒刷新一次列表
   const hasRunning = S.sessions.some((s) =>
     s.processing_state === "queued" || s.processing_state === "running");
   if (hasRunning && !_sessionPolling) {
     _sessionPolling = setInterval(() => {
-      // 仍在 data 页面才继续轮询
-      if ($("#page-data").classList.contains("active")) loadSessions();
+      if ($("#page-data").classList.contains("active")) loadEpisodes();
       else { clearInterval(_sessionPolling); _sessionPolling = null; }
     }, 2000);
   } else if (!hasRunning && _sessionPolling) {
@@ -1267,52 +1259,52 @@ function renderSessions() {
 
 let _sessionPolling = null;
 
-async function exportSession(sid) {
+async function exportSession(job, eid) {
   try {
-    const r = await API("/api/sessions/" + sid + "/export", { method: "POST", body: "{}" });
+    const r = await API("/api/episodes/" + job + "/" + eid + "/export", { method: "POST", body: "{}" });
     toast("已导出：" + r.file);
   } catch (e) { toast(e.message, true); }
 }
 
-async function exportDelivery(sid) {
+async function exportDelivery(job, eid) {
   try {
-    let r = await API("/api/sessions/" + sid + "/delivery", { method: "POST", body: "{}" });
+    let r = await API("/api/episodes/" + job + "/" + eid + "/delivery", { method: "POST", body: "{}" });
     toast("交付后处理已排队，可继续采集");
     while (r.state === "queued" || r.state === "running") {
       await new Promise(resolve => setTimeout(resolve, 2000));
-      r = await API("/api/sessions/" + sid + "/delivery");
+      r = await API("/api/episodes/" + job + "/" + eid + "/delivery");
     }
     if (r.state === "failed") throw new Error(r.error || "后处理失败");
-    if (r.state !== "completed") throw new Error("无法确认后处理完成，请查看 Session 状态");
+    if (r.state !== "completed") throw new Error("无法确认后处理完成，请查看状态");
     toast("后处理完成：" + (r.output || "仅质检") + (r.warnings && r.warnings.length ? "（有待核验项）" : ""));
-    loadSessions();
+    loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }
 
-async function openSessionFolder(sid) {
+async function openSessionFolder(job, eid) {
   try {
-    await API("/api/sessions/" + sid + "/open-folder", { method: "POST", body: "{}" });
+    await API("/api/episodes/" + job + "/" + eid + "/open-folder", { method: "POST", body: "{}" });
     toast("已在资源管理器中打开");
   } catch (e) { toast(e.message, true); }
 }
 
-async function deleteSession(sid) {
-  if (!confirm("确认删除 " + sid + "？该 Session 的视频、动捕与质检数据会从本地磁盘删除，且不可恢复。")) return;
+async function deleteSession(job, eid) {
+  if (!confirm("确认删除 " + job + "/" + eid + "？该 Episode 的视频、动捕与质检数据会从本地磁盘删除，且不可恢复。")) return;
   try {
-    await API("/api/sessions/" + sid + "/delete", { method: "POST", body: "{}" });
-    toast("已删除 " + sid);
-    loadSessions();
+    await API("/api/episodes/" + job + "/" + eid + "/delete", { method: "POST", body: "{}" });
+    toast("已删除 " + job + "/" + eid);
+    loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }
 
 /* ------------------------------------------------------------------ 回放 */
-/* 回放中的刚体视图：数据来自 Session 内 120Hz 原始动捕帧 */
+/* 回放中的刚体视图：数据来自 Episode 内 120Hz 原始动捕帧 */
 const RP = { rigids: {}, hands: [], trails: {}, yaw: 0.72, pitch: 0.26, zoom: 1,
   frame: 0, at: 0, drag: null };
 
 function onReplayPose(m) {
   const rp = S.replay;
-  if (!rp || m.session_id !== rp.sid) return;
+  if (!rp || m.episode_id !== rp.eid) return;
   if (m.request_id && m.request_id === rp.pending) rp.pending = null;
   if (OV.repOn) {
     const g = replayOverlayGroup(m.request_id);
@@ -1359,11 +1351,11 @@ function paintReplayMocap() {
   drawPoseScene(ctx, w, h, dpr, RP, RP.rigids, RP.trails, labelForRigid, RP.hands);
 }
 
-async function openSession(sid) {
+async function openSession(job, eid) {
   let detail, timeline;
   try {
-    detail = await API("/api/sessions/" + sid);
-    timeline = await API("/api/sessions/" + sid + "/timeline");
+    detail = await API("/api/episodes/" + job + "/" + eid);
+    timeline = await API("/api/episodes/" + job + "/" + eid + "/timeline");
   } catch (e) { toast(e.message, true); return; }
 
   const meta = detail.metadata || {};
@@ -1373,12 +1365,12 @@ async function openSession(sid) {
     skip: ["跳过", ""] };
 
   openModal(
-    '<div class="modal-head"><h2>' + esc(sid) + " · " + esc(meta.task_name || "") + "</h2>" +
+    '<div class="modal-head"><h2>' + esc(job + "/" + eid) + " · " + esc(meta.task_name || "") + "</h2>" +
     '<button class="icon-btn" onclick="closeReplay()">×</button></div>' +
     '<div class="modal-body"><div class="replay-layout"><div>' +
     '<div class="cam-tools"><label class="chk"><input type="checkbox" id="rp-overlay"> ' +
     '显示手部投影</label><select id="rp-he" title="回放对比标定">' +
-    '<option value="">本 Session 标定</option></select>' +
+    '<option value="">本 Episode 标定</option></select>' +
     '<span id="rp-overlay-info" class="hint"></span></div>' +
     '<div class="replay-grid">' +
     [0, 1, 2, 3].map((i) => '<div class="replay-cam"><canvas data-rc="' + i + '"></canvas>' +
@@ -1418,37 +1410,37 @@ async function openSession(sid) {
     '<div class="review-btns" id="rv-btns">' +
     [["valid", "有效", "valid"], ["invalid", "无效", "invalid"],
       ["redo", "需重采", "redo"], ["unchecked", "未检查", ""]].map((r) =>
-      '<button class="btn small" onclick="reviewSession(\'' + sid + "','" + r[0] + "')\">" +
+      '<button class="btn small" onclick="reviewSession(\'' + job + "','" + eid + "','" + r[0] + "')\">" +
       r[1] + "</button>").join("") + "</div>" +
-    '<div style="margin-top:14px"><button class="btn small" onclick="openSessionFolder(\'' + sid +
-    "')\">浏览本地文件夹</button> " +
-    '<button class="btn small" onclick="exportSession(\'' + sid +
-    "')\">导出原始 Session</button> " +
-    '<button class="btn small" onclick="exportDelivery(\'' + sid +
-    "')\">生成交付数据</button> " +
-    '<button class="btn small" onclick="realignSession(\'' + sid +
-    "')\">重新对齐</button></div>" +
+    '<div style="margin-top:14px"><button class="btn small" onclick="openSessionFolder(\'' + job +
+    "','" + eid + "')\">浏览本地文件夹</button> " +
+    '<button class="btn small" onclick="exportSession(\'' + job +
+    "','" + eid + "')\">导出 Episode 原始数据</button> " +
+    '<button class="btn small" onclick="exportDelivery(\'' + job +
+    "','" + eid + "')\">生成交付数据</button> " +
+    '<button class="btn small" onclick="realignSession(\'' + job +
+    "','" + eid + "')\">重新对齐</button></div>" +
     "</aside></div></div>");
-  initReplay(sid, timeline, meta);
+  initReplay(job, eid, timeline, meta);
 }
 
-async function realignSession(sid) {
+async function realignSession(job, eid) {
   try {
-    await API("/api/sessions/" + sid + "/realign", { method: "POST", body: "{}" });
+    await API("/api/episodes/" + job + "/" + eid + "/realign", { method: "POST", body: "{}" });
     toast("重新对齐及交付后处理已排队");
     closeReplay();
-    await openSession(sid);
-    loadSessions();
+    await openSession(job, eid);
+    loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }
 
 function closeReplay() { stopReplay(); closeModal(); }
 
-function initReplay(sid, timeline, meta) {
+function initReplay(job, eid, timeline, meta) {
   stopReplay();
   const times = (timeline.times || []).slice();
   const rp = {
-    sid, times, duration: times.length ? times[times.length - 1] : Number(meta.duration) || 0,
+    job, eid, times, duration: times.length ? times[times.length - 1] : Number(meta.duration) || 0,
     t: 0, playing: false, speed: 1, caches: [[], [], [], []], cells: [],
     next: null, lastSeek: 0, seq: 0, raf: 0, lastPaint: 0,
     pending: null, pendingAt: 0, lastDragSeek: 0, lastFrameAt: 0, inflight: 0,
@@ -1530,7 +1522,7 @@ async function toggleReplayOverlay(on) {
   }
   if (info) {
     info.textContent = (p.handeye.name || p.handeye.id) +
-      (p.handeye.source === "session" ? " · 本 Session 标定"
+      (p.handeye.source === "session" ? " · 本 Episode 标定"
         : p.handeye.source === "candidate" ? " · 对比标定" : " · 当前选用标定");
   }
   if (S.replay) seekNow(true);
@@ -1636,7 +1628,7 @@ function seekNow(force) {
     pruneReplayCaches(rp);  // 丢弃离目标时间过远的旧帧，减轻解码压力
   }
   rp.seq += 1;
-  rp.pending = sendWS("replay.seek", { session_id: rp.sid, time_s: rp.t });
+  rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: rp.t });
   rp.pendingAt = now;
   updateRange();
 }
@@ -1718,7 +1710,7 @@ function prefetchReplay() {
     S.seq += 1;
     S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify({
       type: "command", command: "replay.seek", request_id: "__pf" + (S.seq),
-      session_id: rp.sid, time_s: ft,
+      episode_id: rp.eid, job_name: rp.job, time_s: ft,
     }));
   }
   rp.next += 0.099;
@@ -1726,7 +1718,7 @@ function prefetchReplay() {
 
 function replayFeed(m) {
   const rp = S.replay;
-  if (!rp || m.session_id !== rp.sid) return;
+  if (!rp || m.episode_id !== rp.eid) return;
   const i = m.camera | 0;
   if (i < 0 || i > 3) return;
   const t = Number(m.t);
@@ -1755,14 +1747,14 @@ function replayFeed(m) {
   }).catch(() => { rp.inflight -= 1; });
 }
 
-async function reviewSession(sid, status) {
+async function reviewSession(job, eid, status) {
   try {
-    await API("/api/sessions/" + sid + "/review", {
+    await API("/api/episodes/" + job + "/" + eid + "/review", {
       method: "POST",
       body: JSON.stringify({ status, note: "", reviewer: S.settings.operator || "" }),
     });
     toast("已标记");
-    loadSessions();
+    loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }
 

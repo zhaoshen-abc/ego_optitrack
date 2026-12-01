@@ -8,7 +8,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import analysis, config, handeye, hub, sessions, state, tasks, util
+from . import analysis, config, handeye, hub, episodes, state, tasks, util
 from .recorder import RECORDER
 from .sensors.camera import CameraSource
 from .sensors.mocap import MocapSource
@@ -188,12 +188,23 @@ def overlay_payload(sid=None, he_id=None):
                     "offset_ms": rec.get("offset_ms"),
                     "T_cam0_head": rec.get("T_cam0_head"), "source": "candidate"}
     if item is None and sid:
-        snap = util.read_json(os.path.join(config.SESSIONS_DIR, str(sid),
-                                          "calibration", "handeye.json"), None)
-        if snap and snap.get("T_cam0_head"):
-            item = {"id": snap.get("id"), "name": snap.get("name") or "Session 标定",
-                    "offset_ms": snap.get("offset_ms"),
-                    "T_cam0_head": snap.get("T_cam0_head"), "source": "session"}
+        # 遍历所有 episode 目录找最近的 handeye 快照
+        ep_root = config.EPISODES_DIR
+        if os.path.isdir(ep_root):
+            for job in sorted(os.listdir(ep_root), reverse=True):
+                job_dir = os.path.join(ep_root, job)
+                if not os.path.isdir(job_dir):
+                    continue
+                for eid in sorted(os.listdir(job_dir), reverse=True):
+                    snap_path = os.path.join(job_dir, eid, "calibration", "handeye.json")
+                    if os.path.isfile(snap_path):
+                        snap = util.read_json(snap_path, None)
+                        if snap and snap.get("T_cam0_head"):
+                            item = {"id": snap.get("id"), "name": snap.get("name") or "Episode 标定",
+                                    "offset_ms": snap.get("offset_ms"),
+                                    "T_cam0_head": snap.get("T_cam0_head"), "source": "session"}
+                            break
+                if item: break
     if item is None:
         item = handeye.active()
         if item:
@@ -214,7 +225,7 @@ def overlay_payload(sid=None, he_id=None):
 class App(object):
     def start(self):
         util.init_log()
-        fixed = sessions.recover_incomplete()
+        fixed = episodes.recover_incomplete()
         from .postprocess import recover
         recover()
         if fixed:
@@ -297,12 +308,18 @@ class App(object):
                              "recorder": RECORDER.status(), "alerts": live_alerts()})
                 self._reply(client, rid, True)
             elif cmd == "replay.seek":
-                sid = msg.get("session_id")
-                t = float(msg.get("time_s") or 0)
-                if not sessions.exists(sid):
-                    self._reply(client, rid, False, "Session 不存在")
+                eid = msg.get("episode_id") or msg.get("session_id")
+                job = msg.get("job_name")
+                if not job:
+                    loc = episodes._locate_episode(eid)
+                    if not loc:
+                        self._reply(client, rid, False, "Episode 不存在")
+                        return
+                    job = loc[0]
+                if not episodes.exists(job, eid):
+                    self._reply(client, rid, False, "Episode 不存在")
                     return
-                for m in sessions.frame_message(sid, t, rid):
+                for m in episodes.frame_message(job, eid, t, rid):
                     client.send(m)
                 self._reply(client, rid, True)
             else:
@@ -378,8 +395,8 @@ class App(object):
         if path.startswith("/api/tasks/") and method == "POST":
             tid = path.strip("/").split("/")[2]
             return tasks.update_task(tid, body)
-        if path == "/api/sessions":
-            return {"sessions": sessions.list_sessions({
+        if path == "/api/episodes":
+            return {"episodes": episodes.list_episodes({
                 "task_id": query.get("task_id", ""),
                 "operator": query.get("operator", ""),
                 "device": query.get("device", ""),
@@ -388,40 +405,58 @@ class App(object):
                 "review": query.get("review", ""),
                 "quality": query.get("quality", ""),
             })}
-        if path.startswith("/api/sessions/"):
+        if path.startswith("/api/episodes/"):
             parts = path.strip("/").split("/")
-            sid = parts[2]
-            if len(parts) == 3:
-                detail = sessions.detail(sid)
+            job, eid = None, None
+            if len(parts) >= 4:
+                job = parts[2]
+                eid = parts[3]
+            if not job:
+                loc = episodes._locate_episode(eid) if eid else None
+                if loc:
+                    job = loc[0]
+            if len(parts) == 3 and not eid:
+                # /api/episodes?job=xxx&eid=yyy 形式
+                eid = query.get("episode_id") or query.get("session_id")
+                job = query.get("job_name") or job
+            if len(parts) == 4:
+                # /api/episodes/<job>/<eid> 详情
+                detail = episodes.detail(job, eid)
                 if not detail:
-                    raise KeyError("Session 不存在")
+                    raise KeyError("Episode 不存在")
                 return detail
-            if len(parts) == 4 and parts[3] == "timeline":
-                return sessions.timeline(sid)
-            if len(parts) == 4 and parts[3] == "review" and method == "POST":
-                return sessions.set_review(sid, body.get("status"), body.get("note") or "",
-                                           body.get("reviewer") or "")
-            if len(parts) == 4 and parts[3] == "export" and method == "POST":
-                return {"file": sessions.export_session(sid)}
-            if len(parts) == 4 and parts[3] == "delivery":
+            if len(parts) == 5 and parts[4] == "timeline":
+                return episodes.timeline(job, eid)
+            if len(parts) == 5 and parts[4] == "review" and method == "POST":
+                return episodes.set_review(job, eid, body.get("status"),
+                                           body.get("note") or "", body.get("reviewer") or "")
+            if len(parts) == 5 and parts[4] == "export" and method == "POST":
+                return {"file": episodes.export_episode(job, eid)}
+            if len(parts) == 5 and parts[4] == "delivery":
                 if method == "POST":
-                    return sessions.process_delivery(sid, body.get("config"))
+                    return episodes.process_delivery(job, eid, body.get("config"))
                 if method == "GET":
-                    return sessions.delivery_status(sid)
-            if len(parts) == 4 and parts[3] == "delete" and method == "POST":
-                return sessions.delete_session(sid)
-            if len(parts) == 4 and parts[3] == "open-folder" and method == "POST":
-                if not sessions.exists(sid):
-                    raise KeyError("Session 不存在")
-                path = os.path.join(config.SESSIONS_DIR, sid)
+                    return episodes.delivery_status(job, eid)
+            if len(parts) == 5 and parts[4] == "delete" and method == "POST":
+                return episodes.delete_episode(job, eid)
+            if len(parts) == 5 and parts[4] == "open-folder" and method == "POST":
+                if not episodes.exists(job, eid):
+                    raise KeyError("Episode 不存在")
+                path = os.path.join(config.EPISODES_DIR, job, eid)
                 if os.name == "nt":
                     os.startfile(path)
                 else:
                     import subprocess
                     subprocess.Popen(["xdg-open", path])
                 return {"file": path}
-            if len(parts) == 4 and parts[3] == "realign" and method == "POST":
-                return sessions.realign(sid)
+            if len(parts) == 5 and parts[4] == "realign" and method == "POST":
+                return episodes.process_delivery(job, eid)
+        # 兼容旧 API：/api/sessions/* 自动转到 /api/episodes/*
+        if path == "/api/sessions":
+            return self.api(method, "/api/episodes", query, body)
+        if path.startswith("/api/sessions/"):
+            rest = path[len("/api/sessions/"):]
+            return self.api(method, "/api/episodes/" + rest, query, body)
         if path == "/api/reconnect" and method == "POST":
             if RECORDER.recording:
                 raise RuntimeError("录制中无法重连，请先结束录制")
@@ -431,14 +466,6 @@ class App(object):
             return {"ok": True}
         if path == "/api/record/start" and method == "POST":
             return self._record_start(body)
-        if path == "/api/record/pause" and method == "POST":
-            result = RECORDER.pause()
-            self._task_status_from_recorder("paused")
-            return result
-        if path == "/api/record/resume" and method == "POST":
-            result = RECORDER.resume()
-            self._task_status_from_recorder("recording")
-            return result
         if path == "/api/record/stop" and method == "POST":
             tid = (RECORDER.meta or {}).get("task_id")
             result = RECORDER.stop()

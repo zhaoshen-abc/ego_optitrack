@@ -3,7 +3,7 @@
 import threading
 import time
 
-from . import config, sessions, util
+from . import config, episodes, util
 
 LOCK = threading.RLock()
 
@@ -43,11 +43,11 @@ def list_tasks(with_progress=True):
     with LOCK:
         tasks = list(_load()["tasks"])
     if with_progress:
-        stats = sessions.task_stats()
+        stats = episodes.task_stats()
         for t in tasks:
             s = stats.get(t["id"], {})
             t["progress"] = {
-                "sessions": s.get("sessions", 0),
+                "episodes": s.get("episodes", 0),
                 "duration": round(s.get("duration", 0.0), 1),
                 "target": float(t.get("target_duration") or 0),
             }
