@@ -31,7 +31,7 @@ DEFAULTS = {
     "wrist_from_anatomical": {},
     "images": True,
     "undistorted_images": False,
-    "video_format": "images",
+    "video_format": "avi",
     "image_width": None,
     "image_url_manifest": None,
     "data_source": "ego_optitrack",
@@ -99,8 +99,8 @@ def configuration(patch=None):
         raise ValueError("imu_target must be accel or gyro")
     if result["task_horizon"] not in ("short", "long", "NA"):
         raise ValueError("Invalid task_horizon")
-    if result["video_format"] not in ("images", "mp4"):
-        raise ValueError("video_format must be images or mp4")
+    if result["video_format"] not in ("images", "mp4", "avi"):
+        raise ValueError("video_format must be images, mp4 or avi")
     if not re.fullmatch(r"IMU_(HEAD|CHEST|WAIST|WRIST_LEFT|WRIST_RIGHT)_\d+", result["imu_name"]):
         raise ValueError("Invalid IMU name")
     names = list(result["camera_names"].values())
@@ -554,7 +554,7 @@ def encode_video(root, out, camera, selected, name, fps):
     cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % (w, h),
            "-r", str(float(fps)), "-i", "-",
-           "-an", "-c:v", "libx264", "-crf", "14", "-preset", "veryslow",
+           "-an", "-c:v", "libx264", "-crf", "14", "-preset", "slow",
            "-pix_fmt", "yuv420p", str(out/rel)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -794,6 +794,13 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                         # MP4 模式：每相机一个视频，不提取逐帧图像
                         encode_video(root, out, i, chosen, name, basic["fps"])
                         rel = "rgb/"+name+".mp4"
+                        dataset(f, "video_link/"+name, rel)
+                        manifest.append({"file": rel, "source_camera": i,
+                                         "frames": len(chosen), "url": urls.get(out.name+"/"+rel)})
+                    elif cfg["video_format"] == "avi":
+                        # AVI 模式：直接复制原始 MJPEG AVI，零转码、零裁剪
+                        shutil.copyfile(str(source), str(out/"rgb"/(name+".avi")))
+                        rel = "rgb/"+name+".avi"
                         dataset(f, "video_link/"+name, rel)
                         manifest.append({"file": rel, "source_camera": i,
                                          "frames": len(chosen), "url": urls.get(out.name+"/"+rel)})
