@@ -310,6 +310,7 @@ class App(object):
             elif cmd == "replay.seek":
                 eid = msg.get("episode_id") or msg.get("session_id")
                 job = msg.get("job_name")
+                t = float(msg.get("time_s") or 0)
                 if not job:
                     loc = episodes._locate_episode(eid)
                     if not loc:
