@@ -1216,14 +1216,33 @@ function renderSessions() {
   const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"], pending: ["后台处理中", "warn"] };
   const rtag = { unchecked: ["未检查", ""], valid: ["有效", "valid"],
     invalid: ["无效", "invalid"], redo: ["需重采", "redo"] };
+  const ptag = {
+    queued: ["排队中", ""],
+    running: ["进行中…", "warn"],
+    completed: ["已完成", "pass"],
+    quality_only: ["仅质检完成", "pass"],
+    failed: ["失败", "fail"],
+  };
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
     const r = rtag[s.review_status] || rtag.unchecked;
+    // 后处理状态：优先用 processing_state；旧 session 无 processing 时用 quality_status 推断
+    let p = ["—", ""];
+    if (s.processing_state) {
+      p = ptag[s.processing_state] || [s.processing_state, ""];
+    } else if (s.data_status === "recorded") {
+      // 自动后处理应已排队，但未排队（例如旧版本录的）—— 显示"待处理"
+      p = ["未排队", ""];
+    }
     return "<tr><td class=\"mono\">" + esc(s.session_id) + "</td>" +
       "<td>" + esc(s.task_name || s.task_id || "—") + "</td>" +
       "<td>" + esc(s.operator_id || "—") + "</td>" +
       "<td class=\"mono\">" + esc(s.start_time || "—") + "</td>" +
       "<td>" + fmtT(s.duration) + "</td>" +
+      '<td><span class="tag ' + p[1] + '">' + p[0] + "</span>" +
+      (s.processing_state === "running" && s.processing_stage ? " <em class=\"muted\">" +
+        esc(s.processing_stage) + "</em>" : "") +
+      "</td>" +
       '<td><span class="tag ' + q[1] + '">' + q[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
       '<td><button class="btn small" onclick="openSession(\'' + s.session_id + "')\">查看</button> " +
@@ -1231,7 +1250,22 @@ function renderSessions() {
       '<button class="btn small" onclick="exportDelivery(\'' + s.session_id + "')\">交付后处理</button> " +
       '<button class="btn small danger" onclick="deleteSession(\'' + s.session_id + "')\">删除</button></td></tr>";
   }).join("");
+  // 后台处理中的 session 每 2 秒刷新一次列表
+  const hasRunning = S.sessions.some((s) =>
+    s.processing_state === "queued" || s.processing_state === "running");
+  if (hasRunning && !_sessionPolling) {
+    _sessionPolling = setInterval(() => {
+      // 仍在 data 页面才继续轮询
+      if ($("#page-data").classList.contains("active")) loadSessions();
+      else { clearInterval(_sessionPolling); _sessionPolling = null; }
+    }, 2000);
+  } else if (!hasRunning && _sessionPolling) {
+    clearInterval(_sessionPolling);
+    _sessionPolling = null;
+  }
 }
+
+let _sessionPolling = null;
 
 async function exportSession(sid) {
   try {

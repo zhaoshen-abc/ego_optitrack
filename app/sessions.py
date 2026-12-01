@@ -53,12 +53,17 @@ def list_sessions(filters=None):
             continue
         if filters.get("quality") and meta.get("quality_status") != filters["quality"]:
             continue
-        out.append(summary(meta))
+        out.append(summary(os.path.join(_sessions_root(), name), meta))
     out.sort(key=lambda m: m.get("start_time") or "", reverse=True)
     return out
 
 
-def summary(meta):
+def summary(root, meta):
+    # 后处理状态从 processing.json 读（没有就是旧 session 或未排队）
+    proc = None
+    proc_path = os.path.join(str(root), "processing.json")
+    if os.path.isfile(proc_path):
+        proc = util.read_json(proc_path, {}) or {}
     return {
         "session_id": meta.get("session_id"),
         "task_id": meta.get("task_id"),
@@ -73,6 +78,11 @@ def summary(meta):
         "review_status": (meta.get("review") or {}).get("status") or "unchecked",
         "frames": meta.get("frames"),
         "review": meta.get("review"),
+        # 后处理快照：state=queued/running/completed/failed，stage=quality/delivery/finished，error=失败原因
+        "processing_state": proc.get("state") if proc else None,
+        "processing_stage": proc.get("stage") if proc else None,
+        "processing_error": proc.get("error") if proc else None,
+        "processing_elapsed": proc.get("elapsed_seconds") if proc else None,
     }
 
 
