@@ -105,6 +105,15 @@ def summary(job, eid, root, meta):
     proc_path = os.path.join(str(root), "processing.json")
     if os.path.isfile(proc_path):
         proc = util.read_json(proc_path, {}) or {}
+    # TOS 上传状态从交付目录的 tos_upload.json 读
+    upload_state = upload_done = upload_total = upload_error = None
+    if proc and proc.get("output"):
+        up = util.read_json(os.path.join(str(proc["output"]), "tos_upload.json"), {}) or {}
+        if up:
+            upload_state = up.get("state")
+            upload_done = up.get("files_done")
+            upload_total = up.get("files_total")
+            upload_error = up.get("error")
     return {
         "job_name": job,
         "episode_id": eid,
@@ -124,6 +133,10 @@ def summary(job, eid, root, meta):
         "processing_stage": proc.get("stage") if proc else None,
         "processing_error": proc.get("error") if proc else None,
         "processing_elapsed": proc.get("elapsed_seconds") if proc else None,
+        "upload_state": upload_state,
+        "upload_done": upload_done,
+        "upload_total": upload_total,
+        "upload_error": upload_error,
     }
 
 

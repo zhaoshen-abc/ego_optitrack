@@ -1209,9 +1209,21 @@ function renderSessions() {
   const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"], pending: ["处理中", "warn"] };
   const rtag = { unchecked: ["未检查", ""], valid: ["有效", "valid"],
     invalid: ["无效", "invalid"], redo: ["需重采", "redo"] };
+  const ptag = { queued: ["排队中", ""], running: ["进行中…", "warn"],
+    completed: ["已完成", "pass"], failed: ["失败", "fail"] };
+  const utag = { queued: ["排队中", ""], running: ["上传中…", "warn"],
+    completed: ["已上传", "pass"], failed: ["失败", "fail"], disabled: ["未启用", ""] };
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
     const r = rtag[s.review_status] || rtag.unchecked;
+    const p = s.processing_state ? (ptag[s.processing_state] || [s.processing_state, ""]) : ["—", ""];
+    let u = ["—", ""];
+    if (s.upload_state) {
+      u = utag[s.upload_state] || [s.upload_state, ""];
+      if (s.upload_state === "running" && s.upload_total) {
+        u = [u[0] + " " + s.upload_done + "/" + s.upload_total, u[1]];
+      }
+    }
     const job = s.job_name || "";
     const eid = s.episode_id || "";
     return "<tr><td class=\"mono\">" + esc(eid) + "</td>" +
@@ -1220,12 +1232,28 @@ function renderSessions() {
       "<td class=\"mono\">" + esc(s.start_time || "—") + "</td>" +
       "<td>" + fmtT(s.duration) + "</td>" +
       '<td><span class="tag ' + q[1] + '">' + q[0] + "</span></td>" +
+      '<td><span class="tag ' + p[1] + '" title="' + esc(s.processing_error || "") + '">' + p[0] + "</span></td>" +
+      '<td><span class="tag ' + u[1] + '" title="' + esc(s.upload_error || "") + '">' + u[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
       '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
-      '<button class="btn small" onclick="exportSession(\'' + job + "','" + eid + "')\">导出</button> " +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
+  // 有后处理或上传在进行时，每 2 秒自动刷新
+  const busy = S.sessions.some((s) =>
+    s.processing_state === "queued" || s.processing_state === "running" ||
+    s.upload_state === "queued" || s.upload_state === "running");
+  if (busy && !_sessionPolling) {
+    _sessionPolling = setInterval(() => {
+      if ($("#page-data").classList.contains("active")) loadEpisodes();
+      else { clearInterval(_sessionPolling); _sessionPolling = null; }
+    }, 2000);
+  } else if (!busy && _sessionPolling) {
+    clearInterval(_sessionPolling);
+    _sessionPolling = null;
+  }
 }
+
+let _sessionPolling = null;
 
 async function exportSession(job, eid) {
   try {
