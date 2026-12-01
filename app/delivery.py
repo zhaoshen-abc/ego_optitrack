@@ -530,17 +530,36 @@ def crop_video(root, out, camera, selected, name, fps):
 
 
 def encode_video(root, out, camera, selected, name, fps):
-    """MP4 模式：把选中的源帧重编码为单个 MP4（mp4v），不做逐帧图像提取。"""
+    """MP4 模式：把选中的源帧重编码为单个 MP4（libx264 -crf 14 视觉无损），不做逐帧图像提取。"""
     np, _ = libraries()
     import cv2
+    import subprocess
+    import imageio_ffmpeg
     idx = read_json(root/("rgb/cam%d.idx.json" % camera), {})
     entries = idx.get("entries") or []
     if not len(selected) or int(selected[-1]) >= len(entries):
         raise ValueError("Source AVI index does not cover selected frames")
     rel = "rgb/%s.mp4" % name
-    writer = None
+    src = root/("rgb/cam%d.avi" % camera)
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    # 先解码首帧确定尺寸，再启动 ffmpeg 逐帧喂 raw BGR。
+    with open(src, "rb") as video:
+        offset, size = entries[int(selected[0])]
+        video.seek(int(idx["data_offset"])+int(offset)+8)
+        jpeg = video.read(int(size))
+        probe = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if probe is None:
+            raise ValueError("Cannot decode source JPEG")
+        h, w = probe.shape[:2]
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+           "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % (w, h),
+           "-r", str(float(fps)), "-i", "-",
+           "-an", "-c:v", "libx264", "-crf", "14", "-preset", "veryslow",
+           "-pix_fmt", "yuv420p", str(out/rel)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        with open(root/("rgb/cam%d.avi" % camera), "rb") as video:
+        with open(src, "rb") as video:
             for source_index in selected:
                 offset, size = entries[int(source_index)]
                 video.seek(int(idx["data_offset"])+int(offset)+8)
@@ -550,16 +569,13 @@ def encode_video(root, out, camera, selected, name, fps):
                 frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
                 if frame is None:
                     raise ValueError("Cannot decode source JPEG")
-                if writer is None:
-                    h, w = frame.shape[:2]
-                    writer = cv2.VideoWriter(str(out/rel), cv2.VideoWriter_fourcc(*"mp4v"),
-                                             float(fps), (w, h))
-                    if not writer.isOpened():
-                        raise IOError("Cannot open MP4 writer (mp4v)")
-                writer.write(frame)
+                proc.stdin.write(frame.tobytes())
+        proc.stdin.close()
+        if proc.wait() != 0:
+            raise IOError("ffmpeg libx264 encoding failed")
     finally:
-        if writer is not None:
-            writer.release()
+        if proc.poll() is None:
+            proc.kill()
 
 
 def convert_session(root, destination, patch=None, progress=None, source_origin=None):
