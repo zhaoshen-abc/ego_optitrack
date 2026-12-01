@@ -245,3 +245,52 @@ Existing `hand_gt`, `head_pose`, `alignment`, `quality` JSON files support legac
 replay/QC and are not the standardized HDF5 schema. They are regenerated only by
 the background legacy analysis. Standard conversion uses original mocap/video
 timestamps and stored calibration, not those nearest-neighbor derived files.
+
+## Automatic Background TOS Upload
+
+Successful server-managed delivery conversion automatically queues all exported
+files for TOS upload. Uploads run on a separate serial worker, so network latency
+does not block capture or the next delivery conversion. Quality-only/failed
+conversions do not upload; source recordings and manually exported raw ZIPs are
+not included. Standalone `python -m app.delivery` conversion does not enqueue.
+
+Default destination:
+
+```text
+tos://ego-motion-capture/ego_optitrack/deliveries/<episode_id>/<processing_job_id>/
+```
+
+Relative directories, including HDF5, images, calibration and reports, are
+preserved. Each processing run has its own UUID, avoiding overwrites between
+runs. Uploading does not rewrite local image references in HDF5 or make the
+objects public; strict-format compliance remains a separate conversion concern.
+
+Install `pip install -r requirements.txt` before restarting the server. TOS is
+enabled by default. Copy `tos.local.example.json` to `tos.local.json` in the
+repository root and fill in the AK/SK locally on each deployment machine.
+`tos.local.json` is ignored by Git; never force-add it. No login password is
+stored. `TOS_CONFIG_FILE` can select an alternative local JSON file outside the
+repository. Environment variables override the local configuration and defaults:
+`TOS_ENABLED` (`0` disables uploads), `TOS_ACCESS_KEY`,
+`TOS_SECRET_KEY`, `TOS_BUCKET`, `TOS_REGION`, `TOS_ENDPOINT`, `TOS_PREFIX`.
+Credentials are not returned by the settings API or upload status.
+
+The episode detail page and delivery-status API expose `processing.upload`
+with `state`, `files_done`, `files_total`, `uri` and redacted `error`. Refresh the
+detail page to see current progress. Each delivery directory stores
+`tos_upload.json` and `.tos_checkpoints/` locally; neither is uploaded. Multipart
+uploads use checkpoints, two concurrent parts and bounded SDK/file retries.
+Do not edit/delete a delivery directory while it is being uploaded.
+
+On server restart, queued/running/failed uploads resume and completed files are
+skipped. Fully published deliveries without upload state are also queued; partial
+conversion staging directories are ignored. To retry without restarting:
+
+```python
+from app import tos_upload
+tos_upload.enqueue("/absolute/path/to/data/exports/deliveries/episode_id/job_id")
+```
+
+The original files remain local even when uploading fails. Destination settings
+are persisted per job, so resuming a job does not silently move it to a different
+bucket/prefix after configuration changes.

@@ -1375,6 +1375,11 @@ async function openSession(job, eid) {
     '<div class="tip">后台交付：' + esc((detail.processing || {}).state || "未处理") +
     ((detail.processing || {}).output ? " · " + esc(detail.processing.output) : "") +
     ((detail.processing || {}).error ? " · " + esc(detail.processing.error) : "") + '</div>' +
+    '<div class="tip">TOS 上传：' + esc(((detail.processing || {}).upload || {}).state || "未排队") +
+    ' · ' + esc(((detail.processing || {}).upload || {}).files_done || 0) + '/' +
+    esc(((detail.processing || {}).upload || {}).files_total || 0) +
+    (((detail.processing || {}).upload || {}).uri ? ' · ' + esc(detail.processing.upload.uri) : '') +
+    (((detail.processing || {}).upload || {}).error ? ' · ' + esc(detail.processing.upload.error) : '') + '</div>' +
     '<div class="review-btns" id="rv-btns">' +
     [["valid", "有效", "valid"], ["invalid", "无效", "invalid"],
       ["redo", "需重采", "redo"], ["unchecked", "未检查", ""]].map((r) =>

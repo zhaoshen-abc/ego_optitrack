@@ -15,6 +15,36 @@ CAMERA_CALIB_FILE = os.path.join(DATA_DIR, "camera_calibration.json")
 CAMERA_EXTRINSIC_FILE = os.path.join(DATA_DIR, "camera_extrinsic.json")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 
+def _load_tos_config(path):
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Cannot read local TOS configuration") from error
+    if not isinstance(data, dict):
+        raise ValueError("Local TOS configuration must be a JSON object")
+    return data
+
+
+# Local credentials stay outside Git and HTTP settings. Environment takes priority.
+TOS_CONFIG_FILE = os.environ.get("TOS_CONFIG_FILE", os.path.join(ROOT, "tos.local.json"))
+_TOS_CONFIG = _load_tos_config(TOS_CONFIG_FILE)
+
+
+def _tos_value(name, default):
+    return str(os.environ.get(name, _TOS_CONFIG.get(name, default)) or "")
+
+
+TOS_ENABLED = _tos_value("TOS_ENABLED", "1").lower() not in ("0", "false", "no", "")
+TOS_ACCESS_KEY = _tos_value("TOS_ACCESS_KEY", "")
+TOS_SECRET_KEY = _tos_value("TOS_SECRET_KEY", "")
+TOS_BUCKET = _tos_value("TOS_BUCKET", "ego-motion-capture")
+TOS_REGION = _tos_value("TOS_REGION", "cn-beijing")
+TOS_ENDPOINT = _tos_value("TOS_ENDPOINT", "tos-cn-beijing.volces.com")
+TOS_PREFIX = _tos_value("TOS_PREFIX", "ego_optitrack/deliveries").strip("/")
+
 HTTP_PORTS = [8899, 8900, 8901, 8902]
 WS_PORTS = [8765, 8766, 8767]
 

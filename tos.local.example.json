@@ -1,0 +1,9 @@
+{
+  "TOS_ENABLED": true,
+  "TOS_ACCESS_KEY": "",
+  "TOS_SECRET_KEY": "",
+  "TOS_BUCKET": "ego-motion-capture",
+  "TOS_REGION": "cn-beijing",
+  "TOS_ENDPOINT": "tos-cn-beijing.volces.com",
+  "TOS_PREFIX": "ego_optitrack/deliveries"
+}

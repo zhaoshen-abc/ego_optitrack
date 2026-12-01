@@ -10,6 +10,11 @@ from test_delivery import fixture
 
 
 class JobTests(unittest.TestCase):
+    def setUp(self):
+        disabled = patch.object(config, "TOS_ENABLED", False)
+        disabled.start()
+        self.addCleanup(disabled.stop)
+
     def test_job_deduplication_completion_and_review_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/"session_000001"; fixture(root)

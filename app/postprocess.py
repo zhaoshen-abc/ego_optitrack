@@ -22,7 +22,11 @@ def session_guard():
 
 
 def status(root):
-    return util.read_json(os.path.join(str(root), "processing.json"), {}) or {}
+    result = util.read_json(os.path.join(str(root), "processing.json"), {}) or {}
+    if result.get("output"):
+        from . import tos_upload
+        result["upload"] = tos_upload.status(result["output"])
+    return result
 
 
 def busy(root):
@@ -97,6 +101,13 @@ def _run(root, request):
             job.update(state="completed", stage="finished", output=output,
                        warnings=report["warnings"], episodes=len(report["episodes"]),
                        strict_compliant=report["strict_compliant"])
+            # Persist completion before dispatch; uploads never occupy this worker.
+            util.write_json(path, job)
+            try:
+                from . import tos_upload
+                tos_upload.enqueue(output)
+            except Exception:
+                util.log("TOS upload enqueue failed", Path(root).name)
     except Exception as error:
         job.update(state="completed", stage="quality_only",
                    delivery_error=str(error),
@@ -112,6 +123,8 @@ def _run(root, request):
 def recover():
     """Retry jobs persisted as queued/running after an interrupted server."""
     count = 0
+    from . import tos_upload
+    tos_upload.recover()
     if not os.path.isdir(config.EPISODES_DIR):
         return count
     for job in os.listdir(config.EPISODES_DIR):
