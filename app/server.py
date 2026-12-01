@@ -373,6 +373,9 @@ class App(object):
         if path.startswith("/api/tasks/") and path.endswith("/status") and method == "POST":
             tid = path.split("/")[3]
             return tasks.set_status(tid, body.get("status"), body.get("actor") or "")
+        if path.startswith("/api/tasks/") and method == "POST":
+            tid = path.strip("/").split("/")[2]
+            return tasks.update_task(tid, body)
         if path == "/api/sessions":
             return {"sessions": sessions.list_sessions({
                 "task_id": query.get("task_id", ""),

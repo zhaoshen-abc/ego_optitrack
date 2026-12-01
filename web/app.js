@@ -942,7 +942,7 @@ function bindUI() {
     $("#btn-start").disabled = !$("#cap-task").value || S.rec.state !== "idle";
     renderTaskBrief(0);
   });
-  $("#btn-new-task").addEventListener("click", openTaskForm);
+  $("#btn-new-task").addEventListener("click", () => openTaskForm());
   $("#btn-refresh-data").addEventListener("click", loadSessions);
   ["#f-task", "#f-operator", "#f-date", "#f-device", "#f-quality", "#f-review"]
     .forEach((s) => $(s).addEventListener("change", loadSessions));
@@ -1093,7 +1093,9 @@ function renderTasks() {
       (t.description ? '<div class="meta">动作：' + esc(t.description) + "</div>" : "") +
       (t.notes ? '<div class="meta">注意：' + esc(t.notes) + "</div>" : "") +
       '<div class="progress"><i style="width:' + pct.toFixed(1) + '%"></i></div></div>' +
-      '<div class="ops">' + ops.join("") + "</div></div>";
+      '<div class="ops">' +
+      '<button class="btn small" onclick="openTaskForm(\'' + t.id + "')\">修改</button>" +
+      ops.join("") + "</div></div>";
   }).join("");
 }
 
@@ -1115,29 +1117,43 @@ function pickTask(id) {
   renderTaskBrief(0);
 }
 
-function openTaskForm() {
+function openTaskForm(taskId) {
+  const t = taskId ? S.tasks.find((x) => x.id === taskId) : null;
+  const v = (k, d) => (t && t[k] != null ? t[k] : d);
   openModal(
-    '<div class="modal-head"><h2>新建采集任务</h2>' +
+    '<div class="modal-head"><h2>' + (t ? "修改采集任务 · " + esc(t.id) : "新建采集任务") + "</h2>" +
     '<button class="icon-btn" onclick="closeModal()">×</button></div>' +
     '<div class="modal-body"><div class="form-grid">' +
-    '<label class="full">任务名称<input id="t-name" placeholder="例如：双手拧瓶盖"></label>' +
-    '<label class="full">动作要求<textarea id="t-desc" rows="2" placeholder="描述受试者需要完成的动作"></textarea></label>' +
-    '<label>采集场景<input id="t-scene" placeholder="桌面 / 厨房 / 工具台"></label>' +
-    '<label>出镜要求<select id="t-hand"><option value="both">双手出镜</option>' +
-    '<option value="right">右手出镜</option><option value="left">左手出镜</option>' +
-    '<option value="any">不限制</option></select></label>' +
-    '<label>遮挡要求<input id="t-occl" placeholder="例如：手部不得被遮挡"></label>' +
-    '<label>单次采集时长（秒）<input id="t-duration" type="number" min="1" value="60"></label>' +
-    '<label>目标总时长（分钟）<input id="t-target" type="number" min="1" value="60"></label>' +
-    '<label>创建人<input id="t-creator"></label>' +
-    '<label class="full">注意事项<textarea id="t-notes" rows="2"></textarea></label>' +
+    '<label class="full">任务名称<input id="t-name" placeholder="例如：双手拧瓶盖" value="' +
+    esc(v("name", "")) + '"></label>' +
+    '<label class="full">动作要求<textarea id="t-desc" rows="2" placeholder="描述受试者需要完成的动作">' +
+    esc(v("description", "")) + "</textarea></label>" +
+    '<label>采集场景<input id="t-scene" placeholder="桌面 / 厨房 / 工具台" value="' +
+    esc(v("scene", "")) + '"></label>' +
+    '<label>出镜要求<select id="t-hand">' +
+    ["both:双手出镜", "right:右手出镜", "left:左手出镜", "any:不限制"].map((s) => {
+      const kv = s.split(":");
+      return '<option value="' + kv[0] + '"' + (v("hand_requirement", "both") === kv[0] ? " selected" : "") +
+        ">" + kv[1] + "</option>";
+    }).join("") + "</select></label>" +
+    '<label>遮挡要求<input id="t-occl" placeholder="例如：手部不得被遮挡" value="' +
+    esc(v("occlusion", "")) + '"></label>' +
+    '<label>单次采集时长（秒）<input id="t-duration" type="number" min="1" value="' +
+    esc(v("duration_per_session", 60)) + '"></label>' +
+    '<label>目标总时长（分钟）<input id="t-target" type="number" min="1" value="' +
+    esc(Math.round((Number(v("target_duration", 60)) || 0) / 60)) + '"></label>' +
+    (t ? "" : '<label>创建人<input id="t-creator"></label>') +
+    '<label class="full">注意事项<textarea id="t-notes" rows="2">' + esc(v("notes", "")) +
+    "</textarea></label>" +
     "</div></div>" +
     '<div class="modal-foot"><button class="btn" onclick="closeModal()">取消</button>' +
-    '<button class="btn primary" onclick="createTask()">创建</button></div>');
-  $("#t-creator").value = S.settings.operator || "";
+    '<button class="btn primary" onclick="saveTask(\'' + (t ? t.id : "") + "')\">" +
+    (t ? "保存" : "创建") + "</button></div>");
+  const creator = $("#t-creator");
+  if (creator) creator.value = S.settings.operator || "";
 }
 
-async function createTask() {
+async function saveTask(editId) {
   const payload = {
     name: $("#t-name").value.trim(),
     description: $("#t-desc").value.trim(),
@@ -1147,13 +1163,17 @@ async function createTask() {
     duration_per_session: Number($("#t-duration").value) || 0,
     target_duration: (Number($("#t-target").value) || 0) * 60,
     notes: $("#t-notes").value.trim(),
-    creator: $("#t-creator").value.trim(),
   };
+  if ($("#t-creator")) payload.creator = $("#t-creator").value.trim();
   if (!payload.name) { toast("请填写任务名称", true); return; }
   try {
-    await API("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+    if (editId) {
+      await API("/api/tasks/" + editId, { method: "POST", body: JSON.stringify(payload) });
+    } else {
+      await API("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+    }
     closeModal();
-    toast("任务已创建，待审批");
+    toast(editId ? "任务已保存" : "任务已创建，待审批");
     loadTasks();
   } catch (e) { toast(e.message, true); }
 }

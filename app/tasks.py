@@ -91,6 +91,34 @@ def create_task(payload):
     return task
 
 
+def update_task(task_id, payload):
+    """修改任务配置（不改动状态、创建人与创建时间）。"""
+    editable = ("name", "description", "scene", "hand_requirement", "occlusion",
+                "duration_per_session", "target_duration", "notes")
+    with LOCK:
+        data = _load()
+        for t in data["tasks"]:
+            if t["id"] != task_id:
+                continue
+            if "name" in payload:
+                name = (payload.get("name") or "").strip()
+                if not name:
+                    raise ValueError("任务名称不能为空")
+                t["name"] = name
+            for key in editable:
+                if key == "name" or key not in payload:
+                    continue
+                if key in ("duration_per_session", "target_duration"):
+                    t[key] = int(payload.get(key) or 0)
+                else:
+                    t[key] = (payload.get(key) or "").strip()
+            t["updated_at"] = util.now_iso()
+            _save(data)
+            util.log("修改任务", task_id, t["name"])
+            return t
+    raise KeyError("任务不存在: %s" % task_id)
+
+
 def set_status(task_id, status, actor=""):
     if status not in STATUS_LABELS:
         raise ValueError("未知任务状态: %s" % status)
