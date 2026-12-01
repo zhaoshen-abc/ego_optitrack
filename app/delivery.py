@@ -31,6 +31,7 @@ DEFAULTS = {
     "wrist_from_anatomical": {},
     "images": True,
     "undistorted_images": False,
+    "video_format": "images",
     "image_width": None,
     "image_url_manifest": None,
     "data_source": "ego_optitrack",
@@ -98,6 +99,8 @@ def configuration(patch=None):
         raise ValueError("imu_target must be accel or gyro")
     if result["task_horizon"] not in ("short", "long", "NA"):
         raise ValueError("Invalid task_horizon")
+    if result["video_format"] not in ("images", "mp4"):
+        raise ValueError("video_format must be images or mp4")
     if not re.fullmatch(r"IMU_(HEAD|CHEST|WAIST|WRIST_LEFT|WRIST_RIGHT)_\d+", result["imu_name"]):
         raise ValueError("Invalid IMU name")
     names = list(result["camera_names"].values())
@@ -526,6 +529,39 @@ def crop_video(root, out, camera, selected, name, fps):
             writer.close()
 
 
+def encode_video(root, out, camera, selected, name, fps):
+    """MP4 模式：把选中的源帧重编码为单个 MP4（mp4v），不做逐帧图像提取。"""
+    np, _ = libraries()
+    import cv2
+    idx = read_json(root/("rgb/cam%d.idx.json" % camera), {})
+    entries = idx.get("entries") or []
+    if not len(selected) or int(selected[-1]) >= len(entries):
+        raise ValueError("Source AVI index does not cover selected frames")
+    rel = "rgb/%s.mp4" % name
+    writer = None
+    try:
+        with open(root/("rgb/cam%d.avi" % camera), "rb") as video:
+            for source_index in selected:
+                offset, size = entries[int(source_index)]
+                video.seek(int(idx["data_offset"])+int(offset)+8)
+                jpeg = video.read(int(size))
+                if len(jpeg) != size:
+                    raise ValueError("Truncated source AVI")
+                frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+                if frame is None:
+                    raise ValueError("Cannot decode source JPEG")
+                if writer is None:
+                    h, w = frame.shape[:2]
+                    writer = cv2.VideoWriter(str(out/rel), cv2.VideoWriter_fourcc(*"mp4v"),
+                                             float(fps), (w, h))
+                    if not writer.isOpened():
+                        raise IOError("Cannot open MP4 writer (mp4v)")
+                writer.write(frame)
+    finally:
+        if writer is not None:
+            writer.release()
+
+
 def convert_session(root, destination, patch=None, progress=None, source_origin=None):
     """Build in a sibling staging directory, publish only a complete manifest."""
     np, h5py = libraries()
@@ -738,16 +774,24 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     dataset(f, "provenance/source_frame_index/"+name, chosen, "int64")
                     (out/"rgb").mkdir(exist_ok=True)
                     source = root/("rgb/cam%d.avi" % i)
-                    crop_video(root, out, i, chosen, name, basic["fps"])
-                    dataset(f, "video_link/"+name, "rgb/"+name+".avi")
-                    original, undistorted, new_k, files = image_frames(root, out, i, chosen, name, cfg, calibs.get(i), urls)
-                    manifest.extend(files)
-                    if original:
-                        dataset(f, "distorted_frame/"+name, original)
-                        dataset(f, "time_stamp/distorted_frame/"+name, ts[chosen], "int64")
-                    if undistorted:
-                        dataset(f, "frame/"+name, undistorted)
-                        dataset(f, "camera_intrinsics/"+name, new_k, "float64")
+                    if cfg["video_format"] == "mp4":
+                        # MP4 模式：每相机一个视频，不提取逐帧图像
+                        encode_video(root, out, i, chosen, name, basic["fps"])
+                        rel = "rgb/"+name+".mp4"
+                        dataset(f, "video_link/"+name, rel)
+                        manifest.append({"file": rel, "source_camera": i,
+                                         "frames": len(chosen), "url": urls.get(out.name+"/"+rel)})
+                    else:
+                        crop_video(root, out, i, chosen, name, basic["fps"])
+                        dataset(f, "video_link/"+name, "rgb/"+name+".avi")
+                        original, undistorted, new_k, files = image_frames(root, out, i, chosen, name, cfg, calibs.get(i), urls)
+                        manifest.extend(files)
+                        if original:
+                            dataset(f, "distorted_frame/"+name, original)
+                            dataset(f, "time_stamp/distorted_frame/"+name, ts[chosen], "int64")
+                        if undistorted:
+                            dataset(f, "frame/"+name, undistorted)
+                            dataset(f, "camera_intrinsics/"+name, new_k, "float64")
                     if i in calibs:
                         intr = calibs[i]["intrinsic"]
                         k = [[intr["fx"],0,intr["cx"]], [0,intr["fy"],intr["cy"]], [0,0,1]]
