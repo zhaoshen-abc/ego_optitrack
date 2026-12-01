@@ -1,0 +1,63 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from app import config, recorder
+
+
+class RecorderTests(unittest.TestCase):
+    def test_lightweight_stop_and_counter_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            r = recorder.Recorder()
+            settings = copy.deepcopy(config.DEFAULT_SETTINGS)
+            with patch.object(config, "SESSIONS_DIR", directory), \
+                    patch.object(config, "ensure_dirs"), \
+                    patch.object(config, "load_settings", return_value=settings), \
+                    patch("app.handeye.snapshot_to", return_value=None), \
+                    patch("app.postprocess.enqueue", return_value={"state": "queued"}) as enqueue, \
+                    patch("app.analysis.analyze_session") as analysis:
+                sid = r.start({"id": "task", "name": "test"}, "operator", "subject", "device")
+                now = time.time()
+                frame = {"frame": 1, "host": now, "ts_us": round(now*1e6), "rigids": {}, "hands": []}
+                r.add_mocap(frame)
+                r.add_imu("accel", 1,2,3, frame["ts_us"], 1, now)
+                _, jpeg = cv2.imencode(".jpg", np.zeros((48,64,3),np.uint8))
+                r.add_camera(0, jpeg.tobytes(), jpeg.tobytes(), 1, frame["ts_us"], now)
+                r.pause(); r.resume()
+                count = len(r.cam_times[0])
+                r.add_camera(0, jpeg.tobytes(), jpeg.tobytes(), 2, frame["ts_us"], now)
+                self.assertEqual(len(r.cam_times[0]), count)
+                r.add_mocap(dict(frame, frame=2, host=time.time(), ts_us=frame["ts_us"]+10000))
+                original = recorder.finish_avi
+
+                def finish(*args):
+                    original(*args)
+                    # A subsequent recording can reset these after the stop lock is released.
+                    r.mocap_count = 999
+                    r.imu_count = 999
+                    r.t_offset = 999
+
+                with patch.object(recorder, "finish_avi", side_effect=finish):
+                    result = r.stop()
+                self.assertLess(result["duration"], 1)
+                self.assertEqual(result["quality_status"], "pending")
+                analysis.assert_not_called(); enqueue.assert_called_once()
+                root = Path(directory)/sid
+                meta = json.loads((root/"metadata.json").read_text())
+                self.assertEqual(meta["frames"]["mocap"], 2)
+                self.assertEqual(meta["frames"]["imu"], 1)
+                self.assertEqual(len(meta["segments"]), 2)
+                rows = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
+                self.assertEqual([row["segment"] for row in rows], [0,1])
+                self.assertTrue((root/"calibration/delivery_config.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

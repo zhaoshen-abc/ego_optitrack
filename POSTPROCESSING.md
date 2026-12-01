@@ -1,0 +1,247 @@
+# Offline Delivery Pipeline
+
+## Operating Model
+
+Install `pip install -r requirements.txt` on the capture machine. Hardware
+acquisition still uses the existing SDKs and standard-library recorder. NumPy,
+h5py and OpenCV are imported by offline processing, not per sensor callback.
+
+At recording start, save task, delivery configuration, QC thresholds and available
+calibration snapshots. During recording, append original mocap/IMU JSONL rows and
+MJPEG AVI frames; add only a segment number and original host timestamp. At stop,
+flush files, finalize AVI indexes and enqueue a serial background job. Heavy QC,
+alignment, CSV generation, image decoding/undistortion and HDF5 writing happen
+afterwards. Another recording can start while processing is queued/running.
+
+`processing.json` persists `queued`, `running`, `completed` or `failed`, the job
+ID, stage, output directory, warnings and errors. Server startup retries jobs
+left queued/running for a finalized recording. Failed jobs can be retried from
+the Data page. Repeated requests for an active job return that job, not another
+conversion. Deletion is blocked while that session has an active job.
+
+The original export button still exports the original Session ZIP. The new
+delivery button generates the converted directory. Original recordings and their
+format documentation should be submitted alongside this additional artifact.
+
+## Output
+
+```
+data/exports/deliveries/session_NNNNNN/<job_id>/
+  processing_report.json
+  source_metadata.json
+  delivery_config.json
+  FORMAT.md
+  calibration/                 # calibration copies and SHA256 provenance
+  episode_0000/
+    episode_0000.hdf5
+    imu/IMU_HEAD_0.csv
+    rgb/CAMERA_*.avi            # lossless selected-frame MJPEG remux
+    images/CAMERA_*/distorted/*.jpg
+    images/CAMERA_*/undistorted/*.jpg
+    images_manifest.json
+    source_manifest.json
+    validation_report.json
+  episode_0001/                # additional supported continuous intervals
+    ...
+```
+
+There is no frame-number-based timestamp generation. Per-camera frame indexes
+in `provenance/source_frame_index` link the crop to original video and timestamps.
+Delivered AVI frames and image arrays have the same selected order. JPEG payloads
+are copied into the cropped AVI without re-encoding. The AVI nominal FPS is not
+a substitute for the HDF5 hardware timestamps, including real dropped-frame gaps.
+
+Build in a sibling staging directory, validate, then atomically publish. Existing
+output directories are never overwritten. Exceptions remove the current staging
+directory. A forcibly killed process may leave a `.staging-*` directory; it is
+not a completed result and is not referenced as a successful job output.
+
+## IMU Policy
+
+CSV columns are exactly:
+
+```
+timestamp_ns,accel_x_mps2,accel_y_mps2,accel_z_mps2,gyro_x_radps,gyro_y_radps,gyro_z_radps
+```
+
+Default target timestamps are the original gyro sample timestamps. Linearly
+interpolate accel (or gyro when using the accel target) only between finite valid
+source endpoints. No extrapolation, no nominal-rate grid, no extra timestamps,
+no boundary padding, and no interpolation across a pause, an invalid sample or
+a gap larger than `max_imu_gap_ms`. Exact supported samples retain their values.
+Bias and gravity are not subtracted; no filtering or smoothing is applied.
+
+Crop to the valid support intersection. Each video episode lies within one
+continuous supported IMU interval. CSV includes existing target-grid samples
+immediately bracketing the selected image endpoints, but never extends past raw
+valid overlap. Missing IMU produces a header-only CSV and `has_imu=False`, not
+invented measurements. The reported rate is the observed retained CSV rate,
+not a claimed configured sensor sample rate.
+
+This interpolation policy is explicitly requested by the user and differs from
+the Feishu rule prohibiting interpolated pairing of independent IMU streams.
+Reports label the deviation. `strict_compliant=False` must not be read as a
+successful strict acceptance result.
+
+## State And Geometry
+
+Mocap positions are converted from mm to meters. State is resampled onto each
+camera's own hardware time axis using linear position interpolation and
+shortest-arc quaternion SLERP. Invalid source endpoints, tracking loss, segment
+boundaries, large gaps and out-of-range queries are not interpolated. Head-invalid
+primary frames are removed, and discontinuities split episodes rather than being
+filled. Hand position/orientation validity is per point; missing components are
+all NaN. Unknown wrist orientation also invalidates that wrist position to
+preserve the L3 wrist mask invariant.
+
+Repeated hand arrays are reported, not automatically classified as tracking
+loss: legitimate stationary poses can repeat. Missing legacy confidence cannot
+be recovered. Future recordings preserve an explicitly available zero-confidence
+field instead of dropping it. Verify SDK point semantics and source freshness
+before claiming physical accuracy.
+
+Recorded `LeftHand`/`RightHand` roots map to `wrist`; other names are lowercased.
+Left/right layouts must match. The existing 22-point layout is retained, including
+`PinkyLittle`. Default links follow numbered finger chains, with no guessed link
+for `PinkyLittle`. Supply `joint_names` and `joint_links` to declare verified
+semantics/topology; `joint_links: []` produces an int64 `(0,2)` dataset.
+
+Transform configuration (all translations in meters):
+
+- `world_from_mocap`: T_W_mocap, the fixed standard world from SDK world.
+- `head_from_anatomical`: T_tracker_head, anatomical head to head-ring tracker.
+- `wrist_from_anatomical.left/right`: T_tracker_wrist for each wrist root.
+
+The convention is `T_W_anatomical = T_W_mocap @ T_mocap_tracker @ T_tracker_anatomical`.
+Camera world transforms use the original head-ring pose, not the anatomical-head
+pose. SDK source-to-cam0 extrinsics are converted from mm to meters, then chained
+with the recorded `T_head_cam0`. Relative camera and IMU-camera transforms are
+generated only from actual available calibration. No fabricated identity
+calibration is used for missing device pairs.
+
+If world/anatomical calibration is absent, output remains an explicitly labeled
+local candidate in the original mocap frame (meters). It does NOT automatically
+claim Z-up, floor height, initial body-forward direction or anatomical axes.
+An invalid explicit head binding is not replaced by the most-tracked object;
+only a unique recorded head name can serve as a warned fallback.
+
+## Configuration
+
+See `examples/delivery.json`. For future sessions set `settings.json`'s `delivery`
+object; it is copied into `calibration/delivery_config.json` at start. Existing
+sessions can be processed with a separate CLI config or POST request config.
+
+Important options:
+
+- `enabled`: automatic delivery generation; false still performs background QC.
+- `max_state_gap_ms`: default 50, maximum bracket interval for state interpolation.
+- `max_imu_gap_ms`: default 20, maximum bracket interval for IMU interpolation.
+- `max_video_gap_ms`: default 200, split primary episodes at larger gaps.
+- `imu_target`: `gyro` or `accel`, always an existing source timestamp grid.
+- `head_rigid_id`: explicit verified binding; null uses recorded binding/name.
+- `camera_names`: SDK index to standard physical camera name. Example order is
+  provisional; verify clockwise numbering and stereo pairing on the device.
+- `images`: default true; false produces a numeric/video diagnostic artifact
+  without image URL datasets, and records that omission.
+- `image_width`: null keeps native image size; example uses 480. Raw source and
+  lossless videos retain original resolution. Rectified K matches resized output.
+- `calibration_files`: optional explicit paths for `camera_calibration`,
+  `camera_extrinsic`, `handeye`. Otherwise use recording-time local snapshots;
+  never silently inherit current service calibration. Paths may be absolute or
+  relative to the session; used files are copied with SHA256 provenance.
+- `collector_info`, `geo_info`, `imu_calibration`: actual metadata/calibration
+  dictionaries. Missing values are not invented from QC or default zeros.
+- `task_success`: null is unknown/omitted, never inferred from QC pass.
+- `strict`: reject unresolved warnings instead of publishing a candidate. With
+  the requested interpolated-IMU policy, strict Feishu compliance is not claimed.
+
+Clock mappings for `camera_clock`, `imu_clock` and `mocap_clock`:
+
+```json
+{"offset_ns": -27023953, "scale_ppm": 0}
+```
+
+`output_ns = anchor_ns + round((raw_us*1000-anchor_ns)*(1+scale_ppm/1e6)) + offset_ns`.
+A nonzero `scale_ppm` requires a shared explicit integer `anchor_ns`; this avoids
+epoch-sized float precision loss and inconsistent per-stream anchors. With no
+mocap mapping, a recorded handeye offset uses `mapped_mocap = raw_mocap - offset`.
+This is a candidate mapping that still requires calibration provenance. Never
+globally reuse a legacy offset whose profile limits its applicable recordings.
+
+Instruction config uses original PRIMARY-video 0-based half-open frame indexes:
+
+```json
+{"instructions": [{"cn": "拿起杯子", "en": "Pick up the cup", "start": 0, "end": 300,
+  "actions": [{"cn": "伸手", "start": 0, "end": 90}]}]}
+```
+
+Clips and per-frame subtasks are remapped to each output episode. Without explicit
+instructions, use the captured task name for Chinese; missing English is reported,
+not silently machine-translated. Action intervals use `[-1,-1]` padding.
+
+## Images And TOS
+
+OpenCV processes recorded `kannala_brandt4` as an equidistant fisheye model. Output
+undistorted K has equal fx/fy and principal point `((width-1)/2,(height-1)/2)`.
+Original images keep the source JPEG bytes. Rectified images are JPEG-encoded.
+Absent calibration leaves only original distorted images with a warning.
+
+Local mode writes relative image references for development. Upload generated
+images to TOS separately; then provide `image_url_manifest`, a JSON object whose
+keys include the episode directory to avoid collisions across split episodes:
+
+```json
+{"episode_0000/images/CAMERA_HEAD_STEREO_FISHEYE_0/undistorted/000000.jpg":
+ "tos://bucket/session_id/episode_0000/CAMERA_HEAD_STEREO_FISHEYE_0/000000.jpg"}
+```
+
+Regenerate using the manifest to write supplied URLs. This implementation does
+not invent TOS URLs, upload with unknown credentials or claim remote accessibility.
+Local validation does not certify physical calibration accuracy or remote URL
+availability. All such limitations remain visible in the processing report.
+
+## CLI And API
+
+```sh
+python -m app.delivery /path/to/session /path/to/new-output --config examples/delivery.json
+python -m app.delivery /path/to/single_session.zip /path/to/new-output --no-images
+python -m app.validation /path/to/output/episode_0000
+python -m unittest discover -s tests -v
+```
+
+ZIP conversion accepts exactly one Session, extracts to a temporary directory
+with path-traversal checks, converts, then removes that temporary source copy.
+Large ZIPs require temporary disk space. The original ZIP is never changed.
+
+`POST /api/sessions/<sid>/delivery` queues a job; optional body is
+`{"config": {...}}`. `GET` returns persistent status. `POST .../realign` also
+queues the background pipeline. Completed output paths are local filesystem
+paths, not remote download URLs.
+
+## Original Recording Format
+
+`metadata.json` describes task, people/device IDs, start/end host times, original
+counts, SDK rigid names/bindings and pause segments. `rgb/camN.avi` contains source
+MJPEG frames; `camN.idx.json` contains `data_offset` and `[offset,size]` entries.
+The JPEG begins at `data_offset + offset + 8`. Previews are separate files.
+
+`rgb/frame_timestamps.json` contains per-camera frame ID, device `ts_us`, legacy
+pause-compressed relative `t`, and (new recordings) host time/segment. Do not
+use `t` to replace original sensor timestamps. The source adapter calls SDK
+`ob_frame_get_timestamp_us`; exact sensor reference event still needs SDK/device
+documentation.
+
+`mocap/frames.jsonl` stores original frame number, SDK timestamp, mapped host time,
+relative `t`, rigid `p/q/track/markers`, hand skeletons and markers. Position is
+SDK millimeters; quaternion is xyzw. Hand point confidence is optional, and
+legacy absent confidence may mean zero or unsupported. SDK world axes and local
+point axes are not automatically the standard W/anatomical frames.
+
+`mocap/imu.jsonl` stores independent `kind=accel/gyro` samples with SDK timestamp,
+host/relative time, index and x/y/z; units are m/s^2 and rad/s. These original
+unpaired samples remain the provenance source even when a paired CSV is emitted.
+
+Existing `hand_gt`, `head_pose`, `alignment`, `quality` JSON files support legacy
+replay/QC and are not the standardized HDF5 schema. They are regenerated only by
+the background legacy analysis. Standard conversion uses original mocap/video
+timestamps and stored calibration, not those nearest-neighbor derived files.

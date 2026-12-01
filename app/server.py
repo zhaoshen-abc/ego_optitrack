@@ -215,6 +215,8 @@ class App(object):
     def start(self):
         util.init_log()
         fixed = sessions.recover_incomplete()
+        from .postprocess import recover
+        recover()
         if fixed:
             util.log("发现未完成的录制，已标记为中断:", ", ".join(fixed))
         self.ws_port = hub.start_ws(config.WS_PORTS, self.on_ws_command)
@@ -401,6 +403,11 @@ class App(object):
                                            body.get("reviewer") or "")
             if len(parts) == 4 and parts[3] == "export" and method == "POST":
                 return {"file": sessions.export_session(sid)}
+            if len(parts) == 4 and parts[3] == "delivery":
+                if method == "POST":
+                    return sessions.process_delivery(sid, body.get("config"))
+                if method == "GET":
+                    return sessions.delivery_status(sid)
             if len(parts) == 4 and parts[3] == "delete" and method == "POST":
                 return sessions.delete_session(sid)
             if len(parts) == 4 and parts[3] == "open-folder" and method == "POST":

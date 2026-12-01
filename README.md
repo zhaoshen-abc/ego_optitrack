@@ -58,16 +58,25 @@ ego-capture/
 
 ## Session 数据格式
 
+新版录制结束后自动排队执行后台质检与交付后处理，可继续录制下一条。
+请先 `pip install -r requirements.txt` 安装后处理依赖。
+HDF5、IMU CSV、图片及视频裁切结果保存在 `data/exports/deliveries/`，
+不替代原始 Session；状态记录在 Session 的 `processing.json`。
+完整配置、CLI/API、插值裁切边界与待核验事项见 [POSTPROCESSING.md](POSTPROCESSING.md)。
+
 ```
 session_000001/
   metadata.json                 任务、人员、设备、时间、帧数、质检与复核状态
   rgb/
-    cam0.avi ~ cam3.avi         MJPEG AVI（480 宽，30fps，四目各一路）
+    cam0.avi ~ cam3.avi         原分辨率 MJPEG AVI（默认 1920×1200，30fps）
+    cam0.preview.avi           480 宽预览副本（四路均有）
     cam0.idx.json               帧索引（JPEG 偏移 + 时间戳）
     frame_timestamps.json       四路逐帧时间戳
   mocap/frames.jsonl            120Hz 原始刚体数据（离线重对齐的唯一真源）
+  mocap/imu.jsonl               原始 accel/gyro 独立样本
   hand_gt/left_hand_pose.json   30fps 左手姿态（mm / 四元数）
   hand_gt/right_hand_pose.json
+  hand_gt/left_hand_joints.json ~ right_hand_joints.json  原始关节布局的派生结果
   head_pose/head_pose.json      30fps 头环位姿
   calibration/camera_intrinsic.json
   calibration/extrinsic_transform.json

@@ -194,7 +194,7 @@ class MocapSource(threading.Thread):
                       round(float(b.qz), 5), round(float(b.qw), 5)],
             }
             conf = float(getattr(b, "Confidence", 0.0) or 0.0)
-            if conf:
+            if hasattr(b, "Confidence"):
                 item["confidence"] = round(conf, 3)
             return item
 

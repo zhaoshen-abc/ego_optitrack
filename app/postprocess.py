@@ -1,0 +1,120 @@
+"""Persistent, serial background jobs for finalized sessions."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import threading
+import time
+import uuid
+
+from . import config, util
+
+_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ego-postprocess")
+_LOCK = threading.RLock()
+_FUTURES = {}
+
+
+@contextmanager
+def session_guard():
+    """Serialize deletion and job creation; capture writes do not take this lock."""
+    with _LOCK:
+        yield
+
+
+def status(root):
+    return util.read_json(os.path.join(str(root), "processing.json"), {}) or {}
+
+
+def busy(root):
+    with _LOCK:
+        future = _FUTURES.get(str(Path(root).resolve()))
+        return future is not None and not future.done()
+
+
+def enqueue(root, patch=None):
+    root = str(Path(root).resolve())
+    with _LOCK:
+        meta = util.read_json(os.path.join(root, "metadata.json"), {})
+        if meta.get("data_status") != "recorded":
+            raise ValueError("Only finalized recorded sessions can be queued")
+        if busy(root):
+            return status(root)
+        previous = status(root)
+        request = {"state": "queued", "job_id": uuid.uuid4().hex,
+                   "queued_at": util.now_iso(), "config": patch,
+                   "previous_output": previous.get("output")}
+        util.write_json(os.path.join(root, "processing.json"), request)
+        future = _POOL.submit(_run, root, request)
+        _FUTURES[root] = future
+
+        def discard(done):
+            with _LOCK:
+                if _FUTURES.get(root) is done:
+                    _FUTURES.pop(root, None)
+
+        future.add_done_callback(discard)
+        return dict(request)
+
+
+def _run(root, request):
+    from . import analysis, sessions
+    started = time.monotonic()
+    job = dict(request, state="running", stage="quality", started_at=util.now_iso())
+    path = os.path.join(root, "processing.json")
+    util.write_json(path, job)
+    try:
+        meta = util.read_json(os.path.join(root, "metadata.json"), {})
+        quality = analysis.analyze_session(root, meta)
+        with sessions.META_LOCK:
+            current = util.read_json(os.path.join(root, "metadata.json"), {})
+            current.update(quality=quality, quality_status=quality)
+            util.write_json(os.path.join(root, "metadata.json"), current)
+        from .delivery import configuration, convert_session
+        cfg = configuration(request.get("config") if request.get("config") is not None else
+                            util.read_json(os.path.join(root, "calibration", "delivery_config.json"), {}))
+        if not cfg["enabled"]:
+            job.update(state="completed", stage="quality_only", warnings=["Delivery disabled by configuration"])
+        else:
+            job.update(stage="delivery")
+            util.write_json(path, job)
+            output = os.path.join(config.EXPORT_DIR, "deliveries", Path(root).name, request["job_id"])
+
+            def progress(done, total):
+                job.update(episodes_done=done, episodes_total=total)
+                util.write_json(path, job)
+
+            report = convert_session(root, output, cfg, progress)
+            job.update(state="completed", stage="finished", output=output,
+                       warnings=report["warnings"], episodes=len(report["episodes"]),
+                       strict_compliant=report["strict_compliant"])
+    except Exception as error:
+        job.update(state="failed", error=str(error))
+        util.log("Session 后处理失败", Path(root).name, repr(error))
+    finally:
+        job.update(finished_at=util.now_iso(), elapsed_seconds=round(time.monotonic()-started, 3))
+        util.write_json(path, job)
+        util.log("Session 后处理", Path(root).name, job["state"])
+
+
+def recover():
+    """Retry jobs persisted as queued/running after an interrupted server."""
+    count = 0
+    if not os.path.isdir(config.SESSIONS_DIR):
+        return count
+    for name in os.listdir(config.SESSIONS_DIR):
+        root = os.path.join(config.SESSIONS_DIR, name)
+        saved = status(root)
+        meta = util.read_json(os.path.join(root, "metadata.json"), {})
+        if saved.get("state") in ("queued", "running") and meta.get("data_status") == "recorded":
+            enqueue(root, saved.get("config"))
+            count += 1
+    return count
+
+
+def wait(root, timeout=None):
+    """For CLI/tests; HTTP callers should poll processing.json instead."""
+    with _LOCK:
+        future = _FUTURES.get(str(Path(root).resolve()))
+    if future:
+        future.result(timeout=timeout)
+    return status(root)

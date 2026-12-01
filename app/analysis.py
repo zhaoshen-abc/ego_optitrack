@@ -124,6 +124,7 @@ def resolve_head_rigid(meta, mocap):
 # --------------------------------------------------------------------- 主流程
 def analyze_session(root, meta):
     settings = config.load_settings()
+    settings.update(util.read_json(os.path.join(root, "calibration", "quality_config.json"), {}) or {})
     roles = meta.get("rigid_roles") or {}
     left_id = roles.get("left_hand")
     right_id = roles.get("right_hand")
@@ -200,8 +201,8 @@ def analyze_session(root, meta):
     marker_missing = 0
     marker_total = 0
     hand_left_ok = hand_right_ok = hand_frames = worn_frames = 0
-    intrinsics = settings.get("camera_intrinsic") or {}
-    extrinsic = settings.get("extrinsic_transform") or {}
+    intrinsics = util.read_json(os.path.join(root, "calibration", "camera_intrinsic.json"), {}) or {}
+    extrinsic = util.read_json(os.path.join(root, "calibration", "extrinsic_transform.json"), {}) or {}
     ext_m = extrinsic.get("matrix") or [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
     proj_ready = all(k in intrinsics for k in ("fx", "fy", "cx", "cy")) and (
         head_id is not None and (left_id is not None or right_id is not None))

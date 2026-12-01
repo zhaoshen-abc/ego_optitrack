@@ -66,6 +66,7 @@ DEFAULT_SETTINGS = {
     },
     "min_duration_s": 3.0,
     "sync_p95_limit_ms": 33.0,
+    "delivery": {"enabled": True, "images": True},
 }
 
 _SETTINGS_LOCK = threading.Lock()

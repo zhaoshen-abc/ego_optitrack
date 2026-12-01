@@ -1029,7 +1029,7 @@ async function reconnectDevices() {
 
 function showResult(r) {
   const q = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"],
-    error: ["处理异常", "fail"] }[r.quality_status] || ["未检查", ""];
+    error: ["处理异常", "fail"], pending: ["后台处理中", "warn"] }[r.quality_status] || ["未检查", ""];
   openModal(
     '<div class="modal-head"><h2>录制完成</h2>' +
     '<button class="icon-btn" onclick="closeModal()">×</button></div>' +
@@ -1037,7 +1037,7 @@ function showResult(r) {
     "<dt>Session</dt><dd class=\"mono\">" + esc(r.session_id) + "</dd>" +
     "<dt>时长</dt><dd>" + fmtDur(r.duration) + "</dd>" +
     "<dt>质检</dt><dd><span class=\"tag " + q[1] + "\">" + q[0] + "</span></dd>" +
-    "</dl><p class=\"tip\">数据已保存，可在「数据」页回放、复核与导出。</p></div>" +
+    "</dl><p class=\"tip\">原始数据已保存，质检和交付转换在后台进行，可继续采集。在「数据」页查看处理状态及结果。</p></div>" +
     '<div class="modal-foot"><button class="btn" onclick="closeModal()">关闭</button>' +
     '<button class="btn primary" onclick="closeModal();goto(\'data\')">查看数据</button></div>');
 }
@@ -1213,7 +1213,7 @@ async function loadSessions() {
 function renderSessions() {
   const tbody = $("#session-rows");
   $("#session-empty").classList.toggle("hidden", S.sessions.length > 0);
-  const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"] };
+  const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"], pending: ["后台处理中", "warn"] };
   const rtag = { unchecked: ["未检查", ""], valid: ["有效", "valid"],
     invalid: ["无效", "invalid"], redo: ["需重采", "redo"] };
   tbody.innerHTML = S.sessions.map((s) => {
@@ -1228,6 +1228,7 @@ function renderSessions() {
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
       '<td><button class="btn small" onclick="openSession(\'' + s.session_id + "')\">查看</button> " +
       '<button class="btn small" onclick="exportSession(\'' + s.session_id + "')\">导出</button> " +
+      '<button class="btn small" onclick="exportDelivery(\'' + s.session_id + "')\">交付后处理</button> " +
       '<button class="btn small danger" onclick="deleteSession(\'' + s.session_id + "')\">删除</button></td></tr>";
   }).join("");
 }
@@ -1236,6 +1237,21 @@ async function exportSession(sid) {
   try {
     const r = await API("/api/sessions/" + sid + "/export", { method: "POST", body: "{}" });
     toast("已导出：" + r.file);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function exportDelivery(sid) {
+  try {
+    let r = await API("/api/sessions/" + sid + "/delivery", { method: "POST", body: "{}" });
+    toast("交付后处理已排队，可继续采集");
+    while (r.state === "queued" || r.state === "running") {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      r = await API("/api/sessions/" + sid + "/delivery");
+    }
+    if (r.state === "failed") throw new Error(r.error || "后处理失败");
+    if (r.state !== "completed") throw new Error("无法确认后处理完成，请查看 Session 状态");
+    toast("后处理完成：" + (r.output || "仅质检") + (r.warnings && r.warnings.length ? "（有待核验项）" : ""));
+    loadSessions();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1362,6 +1378,9 @@ async function openSession(sid) {
         '<span class="tag ' + t[1] + '">' + t[0] + "</span></div>";
     }).join("") + "</div>" +
     '<div class="card-title" style="margin:16px 0 8px">人工复核</div>' +
+    '<div class="tip">后台交付：' + esc((detail.processing || {}).state || "未处理") +
+    ((detail.processing || {}).output ? " · " + esc(detail.processing.output) : "") +
+    ((detail.processing || {}).error ? " · " + esc(detail.processing.error) : "") + '</div>' +
     '<div class="review-btns" id="rv-btns">' +
     [["valid", "有效", "valid"], ["invalid", "无效", "invalid"],
       ["redo", "需重采", "redo"], ["unchecked", "未检查", ""]].map((r) =>
@@ -1370,7 +1389,9 @@ async function openSession(sid) {
     '<div style="margin-top:14px"><button class="btn small" onclick="openSessionFolder(\'' + sid +
     "')\">浏览本地文件夹</button> " +
     '<button class="btn small" onclick="exportSession(\'' + sid +
-    "')\">导出 Session</button> " +
+    "')\">导出原始 Session</button> " +
+    '<button class="btn small" onclick="exportDelivery(\'' + sid +
+    "')\">生成交付数据</button> " +
     '<button class="btn small" onclick="realignSession(\'' + sid +
     "')\">重新对齐</button></div>" +
     "</aside></div></div>");
@@ -1380,7 +1401,7 @@ async function openSession(sid) {
 async function realignSession(sid) {
   try {
     await API("/api/sessions/" + sid + "/realign", { method: "POST", body: "{}" });
-    toast("已重新对齐");
+    toast("重新对齐及交付后处理已排队");
     closeReplay();
     await openSession(sid);
     loadSessions();
@@ -1792,6 +1813,7 @@ window.taskStatus = taskStatus;
 window.saveTask = saveTask;
 window.openSession = openSession;
 window.exportSession = exportSession;
+window.exportDelivery = exportDelivery;
 window.openSessionFolder = openSessionFolder;
 window.deleteSession = deleteSession;
 window.reviewSession = reviewSession;

@@ -12,6 +12,7 @@ from . import config, handeye, util
 CACHE = {}
 CACHE_LOCK = threading.Lock()
 CACHE_MAX = 2
+META_LOCK = threading.RLock()
 
 
 def _sessions_root():
@@ -24,7 +25,8 @@ def _meta_path(sid):
 
 
 def exists(sid):
-    return bool(sid) and sid.startswith("session_") and os.path.isfile(_meta_path(sid))
+    return (bool(sid) and sid.startswith("session_") and sid[8:].isdigit()
+            and os.path.isfile(_meta_path(sid)))
 
 
 def list_sessions(filters=None):
@@ -83,11 +85,13 @@ def detail(sid):
     if not meta:
         return None
     root = os.path.join(_sessions_root(), sid)
+    from .postprocess import status
     return {
         "metadata": meta,
         "quality": util.read_json(os.path.join(root, "quality", "quality_report.json"), None),
         "sync": util.read_json(os.path.join(root, "alignment", "sync_result.json"), None),
         "calibration": util.read_json(os.path.join(root, "calibration", "camera_intrinsic.json"), None),
+        "processing": status(root),
     }
 
 
@@ -261,12 +265,13 @@ REVIEW_STATES = ("unchecked", "valid", "invalid", "redo")
 def set_review(sid, status, note="", reviewer=""):
     if status not in REVIEW_STATES:
         raise ValueError("未知的数据状态: %s" % status)
-    meta = get_metadata(sid)
-    if not meta:
-        raise KeyError("Session 不存在: %s" % sid)
-    meta["review"] = {"status": status, "note": note, "reviewer": reviewer,
-                      "at": util.now_iso()}
-    util.write_json(_meta_path(sid), meta)
+    with META_LOCK:
+        meta = get_metadata(sid)
+        if not meta:
+            raise KeyError("Session 不存在: %s" % sid)
+        meta["review"] = {"status": status, "note": note, "reviewer": reviewer,
+                          "at": util.now_iso()}
+        util.write_json(_meta_path(sid), meta)
     return meta
 
 
@@ -285,17 +290,21 @@ def delete_session(sid):
     if not exists(sid):
         raise KeyError("Session 不存在: %s" % sid)
     from .recorder import RECORDER
-    if RECORDER.recording and RECORDER.sid == sid:
-        raise RuntimeError("该 Session 正在录制，无法删除")
-    with CACHE_LOCK:
-        entry = CACHE.pop(sid, None)
-    if entry:
-        for c in entry["cams"]:
-            try:
-                c["fh"].close()
-            except Exception:
-                pass
-    shutil.rmtree(os.path.join(_sessions_root(), sid))
+    from .postprocess import busy, session_guard
+    with session_guard():
+        if busy(os.path.join(_sessions_root(), sid)):
+            raise RuntimeError("该 Session 正在后台处理，暂不可删除")
+        if RECORDER.recording and RECORDER.sid == sid:
+            raise RuntimeError("该 Session 正在录制，无法删除")
+        with CACHE_LOCK:
+            entry = CACHE.pop(sid, None)
+        if entry:
+            for c in entry["cams"]:
+                try:
+                    c["fh"].close()
+                except Exception:
+                    pass
+        shutil.rmtree(os.path.join(_sessions_root(), sid))
     util.log("删除 Session", sid)
     return {"session_id": sid}
 
@@ -319,19 +328,23 @@ def recover_incomplete():
 
 def realign(sid):
     """离线重对齐：基于原始 mocap 与视频时间戳重新生成对齐与质检结果。"""
-    from . import analysis
+    return process_delivery(sid)
 
-    meta = get_metadata(sid)
-    if not meta:
+
+def process_delivery(sid, patch=None):
+    from .postprocess import enqueue
+    if not exists(sid):
         raise KeyError("Session 不存在: %s" % sid)
-    root = os.path.join(_sessions_root(), sid)
-    quality = analysis.analyze_session(root, meta)
-    meta["quality_status"] = quality
-    meta["quality"] = quality
-    meta["realigned_at"] = util.now_iso()
-    util.write_json(_meta_path(sid), meta)
-    util.log("重新对齐", sid, quality)
-    return detail(sid)
+    if get_metadata(sid).get("data_status") != "recorded":
+        raise RuntimeError("请等待录制结束后再进行后处理")
+    return enqueue(os.path.join(_sessions_root(), sid), patch)
+
+
+def delivery_status(sid):
+    from .postprocess import status
+    if not exists(sid):
+        raise KeyError("Session 不存在: %s" % sid)
+    return status(os.path.join(_sessions_root(), sid))
 
 
 def task_stats():

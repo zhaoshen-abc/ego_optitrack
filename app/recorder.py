@@ -78,6 +78,7 @@ class Recorder(object):
         self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
         self.epoch = time.time()
         self.last_error = ""
+        self.segment = 0
 
     # ------------------------------------------------------------------ 状态
     @property
@@ -127,9 +128,12 @@ class Recorder(object):
             self.cam_writers = {}
             self.cam_preview = {}
             self.last_error = ""
+            self.segment = 0
             settings = config.load_settings()
             self.meta = {
                 "schema": "ego-session-v1",
+                "task_snapshot": dict(task),
+                "segments": [{"segment": 0, "host_start": self.seg_start, "host_end": None}],
                 "session_id": sid,
                 "task_id": task.get("id"),
                 "task_name": task.get("name") or "",
@@ -158,6 +162,10 @@ class Recorder(object):
                 "cameras": [{"camera": i, "stream_name": n} for i, n in enumerate(CAM_NAMES)],
             }
             util.write_json(os.path.join(root, "metadata.json"), self.meta)
+            util.write_json(os.path.join(root, "calibration", "delivery_config.json"),
+                            settings.get("delivery") or {})
+            util.write_json(os.path.join(root, "calibration", "quality_config.json"), {
+                k: settings[k] for k in ("min_duration_s", "sync_p95_limit_ms")})
             util.write_json(os.path.join(root, "calibration", "camera_intrinsic.json"),
                             settings["camera_intrinsic"])
             util.write_json(os.path.join(root, "calibration", "extrinsic_transform.json"),
@@ -193,6 +201,7 @@ class Recorder(object):
             if self.mode != "recording":
                 raise RuntimeError("当前没有进行中的录制")
             self.t_offset = self.session_time(time.time())
+            self.meta["segments"][-1]["host_end"] = time.time()
             self.seg_start = None
             self.mode = "paused"
             state.update(recording=True)
@@ -204,6 +213,9 @@ class Recorder(object):
             if self.mode != "paused":
                 raise RuntimeError("当前不处于暂停状态")
             self.seg_start = time.time()
+            self.segment += 1
+            self.meta["segments"].append({"segment": self.segment,
+                                         "host_start": self.seg_start, "host_end": None})
             self.mode = "recording"
             util.log("继续录制", self.sid)
             return self.status()
@@ -215,6 +227,7 @@ class Recorder(object):
                 return
             t = self.session_time(frame["host"])
             row = {"frame": frame["frame"], "t": round(t, 6), "host": frame["host"],
+                   "segment": self.segment,
                    "ts_us": frame["ts_us"], "rigids": frame["rigids"],
                    "hands": frame.get("hands") or [],
                    "markers": frame.get("markers") or []}
@@ -236,6 +249,7 @@ class Recorder(object):
             if self.mode != "recording" or self.imu_fh is None:
                 return
             row = {"kind": kind, "t": round(self.session_time(host), 6),
+                   "segment": self.segment,
                    "host": round(host, 6), "ts_us": int(ts_us), "index": int(index),
                    "x": round(x, 6), "y": round(y, 6), "z": round(z, 6)}
             try:
@@ -254,6 +268,9 @@ class Recorder(object):
             return
         with self.lock:
             if self.mode != "recording":
+                return
+            # Encoder queues can still contain frames received before start/resume.
+            if host < self.seg_start:
                 return
             writer = self.cam_writers.get(index)
             if writer is None:
@@ -276,7 +293,8 @@ class Recorder(object):
                 self.last_error = "视频写盘失败: %s" % e
                 return
             self.cam_times[index].append({"frame": int(frame_id), "t": round(t, 4),
-                                          "ts_us": int(ts_us)})
+                                          "ts_us": int(ts_us), "host": host,
+                                          "segment": self.segment})
 
     # ------------------------------------------------------------------ 结束
     def stop(self):
@@ -284,11 +302,17 @@ class Recorder(object):
             if not self.recording:
                 raise RuntimeError("当前没有进行中的录制")
             self.t_offset = self.session_time(time.time())
+            if self.meta["segments"][-1]["host_end"] is None:
+                self.meta["segments"][-1]["host_end"] = time.time()
             self.seg_start = None
             self.mode = "idle"
             sid, root, meta = self.sid, self.dir, dict(self.meta)
             writers, previews = self.cam_writers, self.cam_preview
             cam_times = self.cam_times
+            duration = round(self.t_offset, 3)
+            mocap_count, imu_count = self.mocap_count, self.imu_count
+            end_time = util.now_iso()
+            camera_drops = state.get_state().get("camera_drops")
             self.cam_writers = {}
             self.cam_preview = {}
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
@@ -311,14 +335,13 @@ class Recorder(object):
             finish_avi(root, "cam%d" % i, w)
         for i, w in previews.items():
             finish_avi(root, "cam%d.preview" % i, w)
-        duration = round(self.t_offset, 3)
-        meta.update(end_time=util.now_iso(), duration=duration,
+        meta.update(end_time=end_time, duration=duration, quality_status="pending",
                     data_status="recorded", frames={
-                        "mocap": self.mocap_count,
-                        "imu": self.imu_count,
+                        "mocap": mocap_count,
+                        "imu": imu_count,
                         "camera": {str(i): len(v) for i, v in cam_times.items()},
                     },
-                    camera_drops=state.get_state().get("camera_drops"))
+                    camera_drops=camera_drops)
         util.write_json(os.path.join(root, "metadata.json"), meta)
         util.write_json(os.path.join(root, "rgb", "frame_timestamps.json"), {
             "schema": "ego-rgb-timestamps-v1",
@@ -331,18 +354,11 @@ class Recorder(object):
                 "timestamps": cam_times[i],
             } for i in range(len(config.CAMERAS))],
         })
-        try:
-            from .analysis import analyze_session
-            quality = analyze_session(root, meta)
-            meta["quality_status"] = quality
-            meta["quality"] = quality
-            util.write_json(os.path.join(root, "metadata.json"), meta)
-        except Exception as e:
-            util.log("后处理失败:", repr(e))
-            meta["quality_status"] = "error"
-        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧" % (sid, duration, self.mocap_count))
+        from .postprocess import enqueue
+        processing = enqueue(root)
+        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧，后处理已排队" % (sid, duration, mocap_count))
         return {"session_id": sid, "path": root, "duration": duration,
-                "quality_status": meta.get("quality_status")}
+                "quality_status": meta.get("quality_status"), "processing": processing}
 
 
 RECORDER = Recorder()

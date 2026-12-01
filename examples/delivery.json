@@ -1,0 +1,31 @@
+{
+  "enabled": true,
+  "primary_camera": 0,
+  "camera_names": {
+    "0": "CAMERA_HEAD_STEREO_FISHEYE_0",
+    "1": "CAMERA_HEAD_STEREO_FISHEYE_1",
+    "2": "CAMERA_HEAD_MONO_FISHEYE_3",
+    "3": "CAMERA_HEAD_MONO_FISHEYE_2"
+  },
+  "head_rigid_id": null,
+  "max_state_gap_ms": 50,
+  "max_imu_gap_ms": 20,
+  "max_video_gap_ms": 200,
+  "imu_target": "gyro",
+  "imu_name": "IMU_HEAD_0",
+  "camera_clock": {},
+  "imu_clock": {},
+  "mocap_clock": {},
+  "world_from_mocap": null,
+  "head_from_anatomical": null,
+  "wrist_from_anatomical": {},
+  "images": true,
+  "image_width": 480,
+  "image_url_manifest": null,
+  "collector_info": {},
+  "geo_info": {},
+  "imu_calibration": {},
+  "task_success": null,
+  "task_horizon": "NA",
+  "strict": false
+}
