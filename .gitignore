@@ -1,4 +1,5 @@
-# 运行期数据（本地采集产生，不纳入版本库）
+﻿# 运行期数据（本地采集产生，不纳入版本库）
+data/episodes/
 data/sessions/
 data/exports/
 data/logs/

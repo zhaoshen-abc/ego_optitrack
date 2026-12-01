@@ -1206,58 +1206,26 @@ async function loadEpisodes() {
 function renderSessions() {
   const tbody = $("#session-rows");
   $("#session-empty").classList.toggle("hidden", S.sessions.length > 0);
-  const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"], pending: ["后台处理中", "warn"] };
+  const qtag = { pass: ["通过", "pass"], warn: ["警告", "warn"], fail: ["不通过", "fail"], pending: ["处理中", "warn"] };
   const rtag = { unchecked: ["未检查", ""], valid: ["有效", "valid"],
     invalid: ["无效", "invalid"], redo: ["需重采", "redo"] };
-  const ptag = {
-    queued: ["排队中", ""],
-    running: ["进行中…", "warn"],
-    completed: ["已完成", "pass"],
-    quality_only: ["仅质检完成", "pass"],
-    failed: ["失败", "fail"],
-  };
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
     const r = rtag[s.review_status] || rtag.unchecked;
-    let p = ["—", ""];
-    if (s.processing_state) {
-      p = ptag[s.processing_state] || [s.processing_state, ""];
-    } else if (s.data_status === "recorded") {
-      p = ["未排队", ""];
-    }
     const job = s.job_name || "";
     const eid = s.episode_id || "";
     return "<tr><td class=\"mono\">" + esc(eid) + "</td>" +
-      "<td>" + esc(job || "—") + "</td>" +
-      "<td>" + esc(s.task_name || s.task_id || "—") + "</td>" +
+      "<td>" + esc(job + (s.task_name ? " · " + s.task_name : "") || "—") + "</td>" +
       "<td>" + esc(s.operator_id || "—") + "</td>" +
       "<td class=\"mono\">" + esc(s.start_time || "—") + "</td>" +
       "<td>" + fmtT(s.duration) + "</td>" +
-      '<td><span class="tag ' + p[1] + '">' + p[0] + "</span>" +
-      (s.processing_state === "running" && s.processing_stage ? " <em class=\"muted\">" +
-        esc(s.processing_stage) + "</em>" : "") +
-      "</td>" +
       '<td><span class="tag ' + q[1] + '">' + q[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
       '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
       '<button class="btn small" onclick="exportSession(\'' + job + "','" + eid + "')\">导出</button> " +
-      '<button class="btn small" onclick="exportDelivery(\'' + job + "','" + eid + "')\">交付后处理</button> " +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
-  const hasRunning = S.sessions.some((s) =>
-    s.processing_state === "queued" || s.processing_state === "running");
-  if (hasRunning && !_sessionPolling) {
-    _sessionPolling = setInterval(() => {
-      if ($("#page-data").classList.contains("active")) loadEpisodes();
-      else { clearInterval(_sessionPolling); _sessionPolling = null; }
-    }, 2000);
-  } else if (!hasRunning && _sessionPolling) {
-    clearInterval(_sessionPolling);
-    _sessionPolling = null;
-  }
 }
-
-let _sessionPolling = null;
 
 async function exportSession(job, eid) {
   try {

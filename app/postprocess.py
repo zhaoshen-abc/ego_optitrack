@@ -62,22 +62,29 @@ def _run(root, request):
     job = dict(request, state="running", stage="quality", started_at=util.now_iso())
     path = os.path.join(root, "processing.json")
     util.write_json(path, job)
+    quality_written = False
     try:
+        # ---- 阶段 1：质检（独立于 delivery，无论后处理成败都落盘 ----
         meta = util.read_json(os.path.join(root, "metadata.json"), {})
         quality = analysis.analyze_session(root, meta)
         with episodes.META_LOCK:
             current = util.read_json(os.path.join(root, "metadata.json"), {})
-            current.update(quality=quality, quality_status=quality)
+            current["quality_status"] = quality
             util.write_json(os.path.join(root, "metadata.json"), current)
+        quality_written = True
+
+        # ---- 阶段 2：交付后处理（失败不影响 quality 结果）----
         from .delivery import configuration, convert_session
         cfg = configuration(request.get("config") if request.get("config") is not None else
                             util.read_json(os.path.join(root, "calibration", "delivery_config.json"), {}))
         if not cfg["enabled"]:
-            job.update(state="completed", stage="quality_only", warnings=["Delivery disabled by configuration"])
+            job.update(state="completed", stage="quality_only",
+                       warnings=["Delivery disabled by configuration"])
         else:
             job.update(stage="delivery")
             util.write_json(path, job)
-            output = os.path.join(config.EXPORT_DIR, "deliveries", Path(root).name, request["job_id"])
+            output = os.path.join(config.EXPORT_DIR, "deliveries",
+                                  Path(root).name, request["job_id"])
 
             def progress(done, total):
                 job.update(episodes_done=done, episodes_total=total)
@@ -88,12 +95,20 @@ def _run(root, request):
                        warnings=report["warnings"], episodes=len(report["episodes"]),
                        strict_compliant=report["strict_compliant"])
     except Exception as error:
-        job.update(state="failed", error=str(error))
-        util.log("Session 后处理失败", Path(root).name, repr(error))
+        # quality 没写成 → 整体失败；quality 已写 → delivery 只影响自己
+        if quality_written:
+            job.update(state="completed", stage="quality_only",
+                       delivery_error=str(error),
+                       warnings=["交付后处理失败：" + str(error)])
+            util.log("Episode 交付后处理失败（质检已完成）", Path(root).name, repr(error))
+        else:
+            job.update(state="failed", error=str(error))
+            util.log("Episode 后处理失败", Path(root).name, repr(error))
     finally:
-        job.update(finished_at=util.now_iso(), elapsed_seconds=round(time.monotonic()-started, 3))
+        job.update(finished_at=util.now_iso(),
+                   elapsed_seconds=round(time.monotonic() - started, 3))
         util.write_json(path, job)
-        util.log("Session 后处理", Path(root).name, job["state"])
+        util.log("Episode 后处理", Path(root).name, job["state"])
 
 
 def recover():
