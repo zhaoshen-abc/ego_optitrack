@@ -317,7 +317,8 @@ class Recorder(object):
                         "mocap": self.mocap_count,
                         "imu": self.imu_count,
                         "camera": {str(i): len(v) for i, v in cam_times.items()},
-                    })
+                    },
+                    camera_drops=state.get_state().get("camera_drops"))
         util.write_json(os.path.join(root, "metadata.json"), meta)
         util.write_json(os.path.join(root, "rgb", "frame_timestamps.json"), {
             "schema": "ego-rgb-timestamps-v1",

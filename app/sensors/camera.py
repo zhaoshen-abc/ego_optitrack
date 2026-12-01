@@ -15,6 +15,10 @@ from ..recorder import RECORDER
 CAM_NAMES = [c[2] for c in config.CAMERAS]
 VIDEO_INDEX = {ftype: i for i, (_s, ftype, _n) in enumerate(config.CAMERAS)}
 
+# 丢帧诊断：sdk=设备帧号跳号（USB/SDK 交付丢帧），encoder=本地编码队列溢出
+DROP_STATS = {"sdk": [0] * len(config.CAMERAS),
+              "encoder": [0] * len(config.CAMERAS)}
+
 DISTORTION_MODELS = ["none", "modified_brown_conrady", "inverse_brown_conrady",
                      "brown_conrady", "brown_conrady_k6", "kannala_brandt4"]
 
@@ -351,9 +355,10 @@ class CamEncoder(threading.Thread):
 
     def submit(self, raw, fid, ts_us, host):
         with self.cond:
-            if len(self.queue) > 6:
+            if len(self.queue) > 24:
                 self.queue.popleft()
                 self.dropped += 1
+                DROP_STATS["encoder"][self.index] = self.dropped
             self.queue.append((raw, fid, ts_us, host))
             self.cond.notify()
 
@@ -365,7 +370,9 @@ class CamEncoder(threading.Thread):
                         self.cond.wait()
                     raw, fid, ts_us, host = self.queue.popleft()
                 capturing = RECORDER.capturing
-                # 预览帧始终编码一份：录制时既作为回放预览副本，也用于实时叠加显示
+                due = host - self.last_preview >= config.CAM_PREVIEW_INTERVAL
+                if not capturing and not due:
+                    continue  # 空闲时只编码要广播的那几帧，降低 CPU 占用
                 jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
                                   config.CAM_PREVIEW_QUALITY)
                 if capturing:
@@ -373,7 +380,7 @@ class CamEncoder(threading.Thread):
                     full = raw if raw[:2] == b"\xff\xd8" else encode_jpeg(
                         raw, config.CAM_W, config.CAM_REC_QUALITY)
                     RECORDER.add_camera(self.index, full, jpg, fid, ts_us, host)
-                if host - self.last_preview < config.CAM_PREVIEW_INTERVAL:
+                if not due:
                     continue
                 self.last_preview = host
                 Hub.broadcast({
@@ -423,6 +430,8 @@ class CameraSource(threading.Thread):
                 util.log("头环已识别 %s SN=%s" % (cam.name, cam.sn))
                 cam.start()
                 # 连上后重置编码器状态与计数器，丢弃断联期间残留帧
+                DROP_STATS["sdk"] = [0] * len(config.CAMERAS)
+                DROP_STATS["encoder"] = [0] * len(config.CAMERAS)
                 for enc in encoders:
                     with enc.cond:
                         enc.queue.clear()
@@ -431,6 +440,7 @@ class CameraSource(threading.Thread):
                 for i in range(len(config.CAMERAS)):
                     self.hz_counter[i] = [0, time.time()]
                     self.last_fid[i] = None
+                self.drops = [0] * len(config.CAMERAS)
                 state.update(camera_ok=True, camera_message="四目在线 %s" % cam.name,
                              camera_sn=cam.sn,
                              camera_fps=[0.0] * len(config.CAMERAS),
@@ -542,8 +552,12 @@ class CameraSource(threading.Thread):
             fps_list = list(state.get_state()["camera_fps"])
             fps_list[i] = round(fps, 1)
             state.update(camera_fps=fps_list)
+            # 丢帧诊断：sdk=设备未交付（帧号跳号），encoder=本地编码队列溢出
+            state.update(camera_drops={"sdk": list(self.drops),
+                                       "encoder": list(DROP_STATS["encoder"])})
         if self.last_fid[i] is not None and fid > self.last_fid[i] + 1:
             self.drops[i] += fid - self.last_fid[i] - 1
+            DROP_STATS["sdk"][i] = self.drops[i]
         self.last_fid[i] = fid
 
 

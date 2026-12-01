@@ -65,6 +65,8 @@ async function boot() {
   }
   bindUI();
   startMocapView();  // 动捕预览常驻采集页
+  // 手部投影默认开启
+  if ($("#cap-overlay").checked) toggleCapOverlay(true);
   setInterval(tickTimer, 200);
 }
 
@@ -87,11 +89,13 @@ function connectWS() {
 }
 
 function sendWS(command, extra) {
-  if (!S.ws || S.ws.readyState !== 1) return;
+  if (!S.ws || S.ws.readyState !== 1) return null;
   S.seq += 1;
+  const rid = "u" + S.seq;
   S.ws.send(JSON.stringify(Object.assign({
-    type: "command", command, request_id: "u" + S.seq,
+    type: "command", command, request_id: rid,
   }, extra || {})));
+  return rid;
 }
 
 /* ------------------------------------------------------------------ 状态 */
@@ -227,7 +231,7 @@ const OV = {
   params: null,          // GET /api/overlay 结果
   repParams: null,       // 回放用（可能来自 Session 归档标定）
   buf: [],               // 采集页位姿缓存（最近约 4 秒）
-  list: [], active: null,
+  list: [], active: null, repHe: "",   // repHe: 回放对比时强制使用的候选标定 id
   repGroups: {}, repOrder: [], repCtx: [],
 };
 
@@ -251,10 +255,14 @@ function clearReplayOverlays() {
   $$("#modal-root .cam-overlay").forEach((el) => { el.style.display = "none"; });
 }
 
-async function refreshOverlay(sid) {
+async function refreshOverlay(sid, heId) {
+  let url = "/api/overlay";
+  const qs = [];
+  if (sid) qs.push("session=" + encodeURIComponent(sid));
+  if (heId) qs.push("handeye=" + encodeURIComponent(heId));
+  if (qs.length) url += "?" + qs.join("&");
   try {
-    OV.params = await API(sid ? "/api/overlay?session=" + encodeURIComponent(sid)
-                              : "/api/overlay");
+    OV.params = await API(url);
   } catch (e) {
     OV.params = null;
   }
@@ -337,7 +345,29 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
       R[6] * p0[0] + R[7] * p0[1] + R[8] * p0[2] + tr[2],
     ];
     if (pi[2] <= 1e-6) return null;
-    return [it.fx * pi[0] / pi[2] + it.cx, it.fy * pi[1] / pi[2] + it.cy];
+    const dis = cam.distortion || {};
+    const model = String(dis.model || "").toLowerCase();
+    /* 鱼眼（Kannala-Brandt4）：θd = θ(1 + k1θ² + k2θ⁴ + k3θ⁶ + k4θ⁸) */
+    if (model.indexOf("kannala") >= 0 || model.indexOf("fisheye") >= 0 || model.indexOf("kb") >= 0) {
+      const r = Math.hypot(pi[0], pi[1]);
+      const th = Math.atan2(r, pi[2]);
+      const t2 = th * th;
+      const td = th * (1 + (dis.k1 || 0) * t2 + (dis.k2 || 0) * t2 * t2 +
+        (dis.k3 || 0) * Math.pow(t2, 3) + (dis.k4 || 0) * Math.pow(t2, 4));
+      const s = r > 1e-9 ? td / r : 1;
+      return [it.fx * pi[0] * s + it.cx, it.fy * pi[1] * s + it.cy];
+    }
+    /* 针孔 + Brown-Conrady（径向 k1..k3、切向 p1/p2） */
+    let xn = pi[0] / pi[2], yn = pi[1] / pi[2];
+    if (dis.k1 || dis.k2 || dis.k3 || dis.p1 || dis.p2) {
+      const r2 = xn * xn + yn * yn;
+      const rad = 1 + (dis.k1 || 0) * r2 + (dis.k2 || 0) * r2 * r2 +
+        (dis.k3 || 0) * r2 * r2 * r2;
+      const xd = xn * rad + 2 * (dis.p1 || 0) * xn * yn + (dis.p2 || 0) * (r2 + 2 * xn * xn);
+      const yd = yn * rad + (dis.p1 || 0) * (r2 + 2 * yn * yn) + 2 * (dis.p2 || 0) * xn * yn;
+      xn = xd; yn = yd;
+    }
+    return [it.fx * xn + it.cx, it.fy * yn + it.cy];
   };
 
   (hands || []).forEach((hd) => {
@@ -350,13 +380,18 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
     const map = {}, groups = [];
     let wrist = -1;
     bones.forEach((b, i) => {
-      if (wrist < 0 && (b.id === 0 || /(lefthand|righthand)$/i.test(String(b.name || "")))) wrist = i;
-      const m = /^(.*?)(\d+)$/.exec(String(b.name || ""));
+      const bn = String(b.name || "");
+      if (wrist < 0 && (Number(b.id) === 0 ||
+          /(lefthand|righthand|wrist|palm)$/i.test(bn))) {
+        wrist = i;
+      }
+      const m = /^(.*?)(\d+)$/.exec(bn);
       if (!m) return;
       let g = map[m[1]];
       if (!g) { g = map[m[1]] = { uv: [], items: [] }; groups.push(g); }
       g.items.push({ i, n: Number(m[2]) });
     });
+    if (wrist < 0) wrist = 0;   // 兜底：FZMotion 第 0 个骨骼即腕关节
     groups.forEach((g) => {
       g.items.sort((a, b) => a.n - b.n);
       g.uv = g.items.map((it2) => pts[it2.i]);
@@ -1192,6 +1227,7 @@ const RP = { rigids: {}, hands: [], trails: {}, yaw: 0.72, pitch: 0.26, zoom: 1,
 function onReplayPose(m) {
   const rp = S.replay;
   if (!rp || m.session_id !== rp.sid) return;
+  if (m.request_id && m.request_id === rp.pending) rp.pending = null;
   if (OV.repOn) {
     const g = replayOverlayGroup(m.request_id);
     g.pose = { t: Number(m.t) || 0, rigids: m.rigids || {}, hands: m.hands || [] };
@@ -1255,7 +1291,9 @@ async function openSession(sid) {
     '<button class="icon-btn" onclick="closeReplay()">×</button></div>' +
     '<div class="modal-body"><div class="replay-layout"><div>' +
     '<div class="cam-tools"><label class="chk"><input type="checkbox" id="rp-overlay"> ' +
-    '显示手部投影</label><span id="rp-overlay-info" class="hint"></span></div>' +
+    '显示手部投影</label><select id="rp-he" title="回放对比标定">' +
+    '<option value="">本 Session 标定</option></select>' +
+    '<span id="rp-overlay-info" class="hint"></span></div>' +
     '<div class="replay-grid">' +
     [0, 1, 2, 3].map((i) => '<div class="replay-cam"><canvas data-rc="' + i + '"></canvas>' +
       '<canvas class="cam-overlay" data-rov="' + i + '" width="480" height="300"></canvas>' +
@@ -1322,6 +1360,7 @@ function initReplay(sid, timeline, meta) {
     sid, times, duration: times.length ? times[times.length - 1] : Number(meta.duration) || 0,
     t: 0, playing: false, speed: 1, caches: [[], [], [], []], cells: [],
     next: null, lastSeek: 0, seq: 0, raf: 0, lastPaint: 0,
+    pending: null, pendingAt: 0, lastDragSeek: 0, lastFrameAt: 0, inflight: 0,
   };
   S.replay = rp;
   rp.cells = $$("#modal-root canvas[data-rc]").map((cv, i) => {
@@ -1329,24 +1368,53 @@ function initReplay(sid, timeline, meta) {
     return { cv, ctx: cv.getContext("2d"), key: "" };
   });
   OV.repCtx = $$("#modal-root canvas[data-rov]").map((cv) => cv.getContext("2d"));
-  OV.repGroups = {}; OV.repOrder = []; OV.repOn = false;
+  OV.repGroups = {}; OV.repOrder = []; OV.repOn = false; OV.repHe = "";
+  const heSel = $("#rp-he");
+  if (heSel) {
+    heSel.addEventListener("change", (e) => {
+      OV.repHe = e.target.value || "";
+      OV.repGroups = {}; OV.repOrder = [];
+      if (OV.repOn) toggleReplayOverlay(true);
+    });
+  }
   const ovChk = $("#rp-overlay");
   if (ovChk) {
-    ovChk.checked = false;
+    ovChk.checked = true;
     ovChk.addEventListener("change", (e) => toggleReplayOverlay(e.target.checked));
+    toggleReplayOverlay(true);  // 手部投影默认开启
   }
   RP.rigids = {}; RP.trails = {}; RP.frame = 0; RP.at = 0;
   RP.yaw = 0.72; RP.pitch = 0.26; RP.zoom = 1;
   bindReplayMocapUI();
   $("#rp-play").addEventListener("click", () => toggleReplay());
   $("#rp-range").addEventListener("input", (e) => {
-    rp.t = (Number(e.target.value) / 1000) * rp.duration;
+    const cur = S.replay;
+    if (!cur) return;
+    cur.t = (Number(e.target.value) / 1000) * cur.duration;
+    updateRange();
+    // 拖动过程中节流取帧，避免每个像素都发一次 seek 造成解码积压
+    const now = performance.now();
+    if (now - cur.lastDragSeek < 90) return;
+    cur.lastDragSeek = now;
     seekNow(true);
   });
+  $("#rp-range").addEventListener("change", () => seekNow(true));
   $("#rp-speed").addEventListener("change", (e) => { rp.speed = Number(e.target.value) || 1; });
   seekNow(true);
   rp.raf = requestAnimationFrame(replayLoop);
   rp.lastPaint = performance.now();
+}
+
+async function fillRepHeOptions() {
+  const sel = $("#rp-he");
+  if (!sel || sel.dataset.filled) return;
+  try {
+    const d = await API("/api/handeye");
+    sel.innerHTML = '<option value="">本 Session 标定</option>' +
+      (d.items || []).map((it) =>
+        '<option value="' + esc(it.id) + '">' + esc(it.name || it.id) + "</option>").join("");
+    sel.dataset.filled = "1";
+  } catch (e) { /* 列表加载失败时保持默认项 */ }
 }
 
 async function toggleReplayOverlay(on) {
@@ -1358,7 +1426,8 @@ async function toggleReplayOverlay(on) {
     if (info) info.textContent = "";
     return;
   }
-  const p = await refreshOverlay(S.replay && S.replay.sid);
+  await fillRepHeOptions();
+  const p = await refreshOverlay(S.replay && S.replay.sid, OV.repHe);
   OV.repParams = p;
   if (!p || !p.handeye) {
     OV.repOn = false;
@@ -1370,7 +1439,8 @@ async function toggleReplayOverlay(on) {
   }
   if (info) {
     info.textContent = (p.handeye.name || p.handeye.id) +
-      (p.handeye.source === "session" ? " · 本 Session 标定" : " · 当前选用标定");
+      (p.handeye.source === "session" ? " · 本 Session 标定"
+        : p.handeye.source === "candidate" ? " · 对比标定" : " · 当前选用标定");
   }
   if (S.replay) seekNow(true);
 }
@@ -1449,18 +1519,34 @@ function toggleReplay() {
   if (rp.t >= rp.duration - 0.01) { rp.t = 0; seekNow(true); }
 }
 
+function pruneReplayCaches(rp, winSec) {
+  const win = winSec || 1.0;
+  for (const cache of rp.caches) {
+    for (let j = cache.length - 1; j >= 0; j--) {
+      if (Math.abs(cache[j].t - rp.t) > win) {
+        try { cache[j].bmp.close(); } catch (e) {}
+        cache.splice(j, 1);
+      }
+    }
+  }
+}
+
 function seekNow(force) {
   const rp = S.replay;
   if (!rp) return;
   const now = performance.now();
   if (!force && now - rp.lastSeek < 33) return;
+  /* 单飞：上一帧数据未返回前不再堆积新的 seek，避免拖拽后队列越积越多导致画面停住 */
+  if (!force && rp.pending && now - rp.pendingAt < 250) return;
   rp.lastSeek = now;
   if (force) {
     RP.trails = {};  // 跳转后轨迹从当前位置重新累积
     rp.next = null;  // 预取游标归零，避免播完/拖回后预取失效
+    pruneReplayCaches(rp);  // 丢弃离目标时间过远的旧帧，减轻解码压力
   }
   rp.seq += 1;
-  sendWS("replay.seek", { session_id: rp.sid, time_s: rp.t });
+  rp.pending = sendWS("replay.seek", { session_id: rp.sid, time_s: rp.t });
+  rp.pendingAt = now;
   updateRange();
 }
 
@@ -1480,6 +1566,12 @@ function replayLoop(now) {
   try {
     const dt = Math.min(0.2, (now - rp.lastPaint) / 1000);
     rp.lastPaint = now;
+    /* 兜底：播放中长时间没有新画面时清掉挂起状态并强制重新取帧 */
+    if (rp.playing && now - (rp.lastFrameAt || 0) > 800 && now - rp.lastSeek > 300) {
+      rp.pending = null;
+      rp.pendingAt = 0;
+      rp.lastSeek = 0;
+    }
     if (rp.playing) {
       rp.t += dt * rp.speed;
       if (rp.t >= rp.duration) {
@@ -1509,8 +1601,11 @@ function paintReplay() {
       if (cache[j].t <= rp.t + 0.006) { best = cache[j]; break; }
     }
     if (!best || cell.key === best.key) continue;
-    cell.key = best.key;
-    cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
+    try {
+      cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
+      cell.key = best.key;  // 只在真正画成功后记录，避免绘制失败后永久跳过
+      rp.lastFrameAt = performance.now();
+    } catch (e) { /* 位图已失效时跳过，等下一帧 */ }
   }
   paintReplayMocap();
   updateRange();
@@ -1545,12 +1640,17 @@ function replayFeed(m) {
   if (i < 0 || i > 3) return;
   const t = Number(m.t);
   if (!isFinite(t)) return;
+  /* 拖拽/卡顿后服务端仍在回传旧时间的帧：直接丢弃，避免解码积压 */
+  if (rp.t > 0.2 && Math.abs(t - rp.t) > 1.5) return;
+  if (rp.inflight > 12) return;  // 解码过载时丢弃当前帧
   if (OV.repOn) {
     const g = replayOverlayGroup(m.request_id);
     g.cams[i] = t;
     if (g.pose) drawReplayOverlay(m.request_id, i);
   }
+  rp.inflight += 1;
   fetch(m.image).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((bmp) => {
+    rp.inflight -= 1;
     const cache = rp.caches[i];
     const key = i + "|" + m.frame_id + "|" + t;
     let j = cache.length;
@@ -1561,7 +1661,7 @@ function replayFeed(m) {
       cut.forEach((it) => { try { it.bmp.close(); } catch (e) {} });
     }
     if (rp.next === null || t > rp.next) rp.next = t;
-  }).catch(() => {});
+  }).catch(() => { rp.inflight -= 1; });
 }
 
 async function reviewSession(sid, status) {

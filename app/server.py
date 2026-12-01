@@ -136,16 +136,18 @@ def resolve_head_rigid():
     return None
 
 
-def overlay_payload(sid=None):
+def overlay_payload(sid=None, he_id=None):
     """前端投影所需的全部参数：标定、cam0→cam_i 外参、480 宽内参。
 
-    指定 session 时优先用该数据归档时的头眼标定（calibration/handeye.json），
+    he_id 指定时强制使用该标定（用于回放对比多组候选外参）；
+    否则指定 session 时优先用该数据归档时的头眼标定（calibration/handeye.json），
     旧数据没有快照则回退到当前选中的标定。
     """
     calib = state.get_state().get("camera_calibration") or \
         util.read_json(config.CAMERA_CALIB_FILE, None) or {}
     ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None) or {}
     intrinsics = {}
+    distortions = {}
     for cam in calib.get("cameras") or []:
         info = cam.get("scaled_intrinsic") or cam.get("intrinsic")
         if not info:
@@ -155,6 +157,9 @@ def overlay_payload(sid=None):
         except (TypeError, ValueError):
             continue
         intrinsics[i] = {k: info.get(k) for k in ("width", "height", "fx", "fy", "cx", "cy")}
+        d = cam.get("distortion") or {}
+        distortions[i] = {k: d.get(k) for k in
+                          ("model", "k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2")}
     cameras = {}
     for key, ce in (ext.get("cameras") or {}).items():
         try:
@@ -173,9 +178,16 @@ def overlay_payload(sid=None):
             "rot": [round(v, 10) for row in Rt for v in row],
             "trans": [round(v, 4) for v in ti],
             "intrinsic": intrinsics[i],
+            "distortion": distortions.get(i) or {},
         }
     item = None
-    if sid:
+    if he_id:
+        rec = handeye.active() if he_id == "active" else handeye.get(he_id)
+        if rec and rec.get("T_cam0_head"):
+            item = {"id": rec.get("id"), "name": rec.get("name") or "",
+                    "offset_ms": rec.get("offset_ms"),
+                    "T_cam0_head": rec.get("T_cam0_head"), "source": "candidate"}
+    if item is None and sid:
         snap = util.read_json(os.path.join(config.SESSIONS_DIR, str(sid),
                                           "calibration", "handeye.json"), None)
         if snap and snap.get("T_cam0_head"):
@@ -353,7 +365,7 @@ class App(object):
         if path == "/api/handeye/delete" and method == "POST":
             return handeye.delete(body.get("id"))
         if path == "/api/overlay":
-            return overlay_payload(query.get("session"))
+            return overlay_payload(query.get("session"), query.get("handeye"))
         if path == "/api/tasks":
             if method == "POST":
                 return tasks.create_task(body)

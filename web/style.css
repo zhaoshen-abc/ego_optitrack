@@ -91,6 +91,17 @@ textarea{resize:vertical;font-family:Consolas,monospace;font-size:12px}
   .capture-body{grid-template-columns:1fr}
 }
 
+/* 采集页右下角装饰图 */
+#page-capture{position:relative}
+.page-corner-art{
+  position:absolute;right:6px;bottom:60px;width:140px;height:auto;
+  opacity:.9;pointer-events:none;user-select:none;
+  mix-blend-mode:screen;filter:drop-shadow(0 0 12px rgba(34,197,94,.15));
+}
+@media (max-width:1080px){
+  .page-corner-art{width:100px;bottom:56px;right:2px}
+}
+
 /* 动捕可视化：嵌入采集页 */
 .capture-left{display:grid;gap:12px;min-width:0}
 .mocap-panel{background:var(--panel);border:1px solid var(--line);
