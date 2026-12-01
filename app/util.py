@@ -19,7 +19,10 @@ def init_log():
 
 def log(*args):
     line = "[%s] %s" % (time.strftime("%H:%M:%S"), " ".join(str(a) for a in args))
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass  # 控制台编码（GBK）无法表示某些字符时，不能影响业务线程
     if _LOG_FILE:
         try:
             with open(_LOG_FILE, "a", encoding="utf-8") as f:

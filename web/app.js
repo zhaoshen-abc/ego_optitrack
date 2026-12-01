@@ -46,23 +46,31 @@ function goto(page) {
 }
 
 /* ------------------------------------------------------------------ 启动 */
+let BOOTED = false;
+
+async function loadBootstrap() {
+  const b = await API("/api/bootstrap");
+  S.settings = b.settings || {};
+  S.wsPort = b.ws_port || 8765;
+  S.dataDir = b.data_dir || "";
+  renderStatus(b.status);
+  renderMetrics({ device: b.status, recorder: b.recording, alerts: b.alerts,
+    tracking: b.tracking, hand_in_frame: b.hand_in_frame });
+  fillCaptureDefaults();
+  fillSettings();
+  buildCamGrid();
+  await Promise.all([loadTasks(), loadSessions()]);
+  BOOTED = true;
+}
+
 async function boot() {
   try {
-    const b = await API("/api/bootstrap");
-    S.settings = b.settings || {};
-    S.wsPort = b.ws_port || 8765;
-    S.dataDir = b.data_dir || "";
-    renderStatus(b.status);
-    renderMetrics({ device: b.status, recorder: b.recording, alerts: b.alerts,
-      tracking: b.tracking, hand_in_frame: b.hand_in_frame });
-    fillCaptureDefaults();
-    fillSettings();
-    buildCamGrid();
-    connectWS();
-    await Promise.all([loadTasks(), loadSessions()]);
+    await loadBootstrap();
   } catch (e) {
     toast("连接本机服务失败：" + e.message, true);
+    BOOTED = false;  // 连上 WS 后自动补拉一次
   }
+  connectWS();  // 无论初始化是否成功都要连，避免页面永久停留在"连接中"
   bindUI();
   startMocapView();  // 动捕预览常驻采集页
   // 手部投影默认开启
@@ -70,11 +78,19 @@ async function boot() {
   setInterval(tickTimer, 200);
 }
 
+/* 首次 bootstrap 失败（例如页面加载时服务正在重启）时，WS 连上后补拉一次 */
+async function recoverBootstrap() {
+  try { await loadBootstrap(); } catch (e) { /* 下次重连再试 */ }
+}
+
 function connectWS() {
   const url = "ws://" + location.hostname + ":" + S.wsPort + "/ws";
   const ws = new WebSocket(url);
   S.ws = ws;
-  ws.onopen = () => sendWS("status.get", {});
+  ws.onopen = () => {
+    sendWS("status.get", {});
+    if (!BOOTED) recoverBootstrap();
+  };
   ws.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
