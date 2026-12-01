@@ -6,7 +6,7 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import analysis, config, handeye, hub, episodes, state, tasks, util
 from .recorder import RECORDER
@@ -520,7 +520,7 @@ def make_handler(app):
 
         def do_GET(self):
             u = urlparse(self.path)
-            path = u.path
+            path = unquote(u.path)
             if path == "/" or path == "/index.html":
                 return self._static("index.html")
             if path.startswith("/static/"):
@@ -547,7 +547,7 @@ def make_handler(app):
             except Exception:
                 body = {}
             try:
-                result = app.api("POST", u.path, {}, body)
+                result = app.api("POST", unquote(u.path), {}, body)
                 return self._send(200, result if result is not None else {"ok": True})
             except (ValueError, KeyError) as e:
                 return self._send(400, {"ok": False, "error": str(e)})
