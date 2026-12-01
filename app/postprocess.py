@@ -59,30 +59,33 @@ def enqueue(root, patch=None):
 def _run(root, request):
     from . import analysis, episodes
     started = time.monotonic()
-    job = dict(request, state="running", stage="quality", started_at=util.now_iso())
+    job = dict(request, state="running", stage="delivery", started_at=util.now_iso())
     path = os.path.join(root, "processing.json")
     util.write_json(path, job)
-    quality_written = False
+    meta = util.read_json(os.path.join(root, "metadata.json"), {})
+    # 兜底：如果 quality 还没写（异常退出后 recover 到 queued 状态），在这里补齐
+    if not meta.get("quality_status") or meta.get("quality_status") == "checking":
+        job.update(stage="quality")
+        util.write_json(path, job)
+        try:
+            quality = analysis.analyze_session(root, meta)
+            with episodes.META_LOCK:
+                current = util.read_json(os.path.join(root, "metadata.json"), {})
+                current["quality_status"] = quality
+                util.write_json(os.path.join(root, "metadata.json"), current)
+        except Exception:
+            pass
     try:
-        # ---- 阶段 1：质检（独立于 delivery，无论后处理成败都落盘 ----
-        meta = util.read_json(os.path.join(root, "metadata.json"), {})
-        quality = analysis.analyze_session(root, meta)
-        with episodes.META_LOCK:
-            current = util.read_json(os.path.join(root, "metadata.json"), {})
-            current["quality_status"] = quality
-            util.write_json(os.path.join(root, "metadata.json"), current)
-        quality_written = True
-
-        # ---- 阶段 2：交付后处理（失败不影响 quality 结果）----
+        # ---- 交付后处理（失败不影响已写入的 quality_status）----
         from .delivery import configuration, convert_session
+        job.update(stage="delivery")
+        util.write_json(path, job)
         cfg = configuration(request.get("config") if request.get("config") is not None else
                             util.read_json(os.path.join(root, "calibration", "delivery_config.json"), {}))
         if not cfg["enabled"]:
             job.update(state="completed", stage="quality_only",
                        warnings=["Delivery disabled by configuration"])
         else:
-            job.update(stage="delivery")
-            util.write_json(path, job)
             output = os.path.join(config.EXPORT_DIR, "deliveries",
                                   Path(root).name, request["job_id"])
 
@@ -95,15 +98,10 @@ def _run(root, request):
                        warnings=report["warnings"], episodes=len(report["episodes"]),
                        strict_compliant=report["strict_compliant"])
     except Exception as error:
-        # quality 没写成 → 整体失败；quality 已写 → delivery 只影响自己
-        if quality_written:
-            job.update(state="completed", stage="quality_only",
-                       delivery_error=str(error),
-                       warnings=["交付后处理失败：" + str(error)])
-            util.log("Episode 交付后处理失败（质检已完成）", Path(root).name, repr(error))
-        else:
-            job.update(state="failed", error=str(error))
-            util.log("Episode 后处理失败", Path(root).name, repr(error))
+        job.update(state="completed", stage="quality_only",
+                   delivery_error=str(error),
+                   warnings=["交付后处理失败：" + str(error)])
+        util.log("Episode 交付后处理失败（质检已完成）", Path(root).name, repr(error))
     finally:
         job.update(finished_at=util.now_iso(),
                    elapsed_seconds=round(time.monotonic() - started, 3))

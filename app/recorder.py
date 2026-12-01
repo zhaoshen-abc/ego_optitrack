@@ -320,7 +320,7 @@ class Recorder(object):
             finish_avi(root, "cam%d" % i, w)
         for i, w in previews.items():
             finish_avi(root, "cam%d.preview" % i, w)
-        meta.update(end_time=end_time, duration=duration, quality_status="pending",
+        meta.update(end_time=end_time, duration=duration, quality_status="checking",
                     data_status="recorded", frames={
                         "mocap": mocap_count,
                         "imu": imu_count,
@@ -339,11 +339,25 @@ class Recorder(object):
                 "timestamps": cam_times[i],
             } for i in range(len(config.CAMERAS))],
         })
-        from .postprocess import enqueue
-        processing = enqueue(root)
-        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧，后处理已排队" % (eid, duration, mocap_count))
+        # ---- 同步执行质检（轻量，<1s），让列表页立即能读到 pass/warn/fail ----
+        quality = "unchecked"
+        try:
+            from .analysis import analyze_session
+            quality = analyze_session(root, meta)
+            util.log("质检完成", eid, "→", quality)
+        except Exception as e:
+            util.log("质检异常（已降级为 unchecked）:", repr(e))
+        meta["quality_status"] = quality
+        util.write_json(os.path.join(root, "metadata.json"), meta)
+        # ---- 异步排队交付后处理（不阻塞 stop 返回，失败不影响 quality_status）----
+        try:
+            from .postprocess import enqueue
+            enqueue(root)
+        except Exception as e:
+            util.log("交付后处理排队失败:", repr(e))
+        util.log("录制完成 %s 时长 %.1fs 动捕 %d 帧，质检=%s" % (eid, duration, mocap_count, quality))
         return {"episode_id": eid, "job_name": job, "path": root, "duration": duration,
-                "quality_status": meta.get("quality_status"), "processing": processing}
+                "quality_status": meta.get("quality_status")}
 
 
 RECORDER = Recorder()
