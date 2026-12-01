@@ -30,6 +30,7 @@ DEFAULTS = {
     "head_from_anatomical": None,
     "wrist_from_anatomical": {},
     "images": True,
+    "undistorted_images": False,
     "image_width": None,
     "image_url_manifest": None,
     "data_source": "ego_optitrack",
@@ -437,6 +438,9 @@ def image_frames(root, out, camera, selected, name, cfg, calibration, urls):
     entries = idx.get("entries") or []
     if len(entries) <= int(selected[-1]):
         raise ValueError("Video index shorter than frame timestamps")
+    # 默认只导出原始（带畸变）帧；去畸变帧由 undistorted_images 开关控制
+    if not cfg["undistorted_images"]:
+        calibration = None
     original, rectified, manifest = [], [], []
     k_new = maps = None
     raw_dir = out/"images"/name/"distorted"
