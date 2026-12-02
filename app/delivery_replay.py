@@ -1,0 +1,74 @@
+"""Replay published HDF5 and AVI only, without collector sidecars or extra offsets."""
+from pathlib import Path
+import json
+import numpy as np
+import h5py
+from .delivery import interpolate, matrixq
+
+
+def load(root):
+    manifest_path = Path(root)/"source_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    resolution = manifest.get("recording_metadata", {}).get("resolution", {}).get("record", "1920x1200")
+    width, height = map(int, resolution.lower().split("x"))
+    files = list(Path(root).glob("*.hdf5"))
+    if len(files) != 1:
+        raise ValueError("Replay requires exactly one published HDF5")
+    with h5py.File(files[0], "r") as f:
+        names = list(f["time_stamp/frame"])
+        base = min(int(f["time_stamp/frame/"+n][0]) for n in names)
+        cams = []
+        for name in names:
+            index = int(name.rsplit("_", 1)[1])
+            times = f["time_stamp/frame/"+name][...]
+            ids = f["provenance/source_frame_id/"+name][...] if "provenance/source_frame_id/"+name in f else np.arange(len(times))
+            cams.append({"camera": index, "stream_name": name, "video": name+".avi",
+                         "timestamps": [{"t": (int(t)-base)/1e9, "frame": int(fid)} for t, fid in zip(times, ids)]})
+        arrays = {}
+        def read(name, obj):
+            if isinstance(obj, h5py.Dataset) and (name.startswith(("head_state/", "hand_state/", "camera_extrinsics/", "distorted_camera_intrinsics/", "camera_params/", "time_stamp/"))):
+                arrays[name] = obj[...]
+        f.visititems(read)
+        joints = f["meta_info/joint_names"].asstr()[...].tolist()
+    return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height}
+
+
+def pose(data, t, camera=None):
+    a = data["arrays"]
+    target = np.array([data["base"]+round(t*1e9)], dtype=np.int64)
+    def sample(group, clock):
+        times = a["time_stamp/"+clock]
+        p, valid = interpolate(times, a[group+"/pos"], target, a[group+"/valid"], 50_000_000)
+        q, qvalid = interpolate(times, a[group+"/ori"], target, a.get(group+"/ori_valid", a[group+"/valid"]), 50_000_000, quaternion=True)
+        return p[0], q[0], valid[0], qvalid[0]
+    hp, hq, hv, hqv = sample("head_state", "head_state")
+    rigids = {"0": {"p": (hp*1000).tolist() if hv else None,
+                     "q": hq.tolist() if hqv else None, "track": bool(hv and hqv)}}
+    hands = []
+    for side in ("left", "right"):
+        p, q, valid, qvalid = sample("hand_state/"+side, "hand_state")
+        bones = [{"id": i, "name": name, "p": (p[i]*1000).tolist(),
+                  "q": q[i].tolist() if qvalid[i] else None} for i, name in enumerate(data["joints"]) if valid[i]]
+        hands.append({"name": side+"Hand", "track": bool(bones), "bones": bones})
+    result = {"t": t, "mocap_t": None, "frame": None, "rigids": rigids, "hands": hands, "source": "delivery_hdf5"}
+    if camera is not None:
+        name = camera
+        times = a["time_stamp/frame/"+name]
+        row = int(np.argmin(np.abs(times-target[0])))
+        ext = a.get("camera_extrinsics/"+name)
+        k = a.get("distorted_camera_intrinsics/"+name)
+        if ext is not None and k is not None and np.isfinite(ext[row]).all():
+            m = ext[row]
+            model = a.get("camera_params/"+name+"/distortion_model", b"")
+            if isinstance(model, np.ndarray): model = model.item()
+            if isinstance(model, bytes): model = model.decode()
+            coeffs = a.get("camera_params/"+name+"/distortion_coeffs", [])
+            fisheye = any(word in str(model).lower() for word in ("kannala", "fisheye", "equidistant"))
+            distortion = dict(zip(["k1", "k2", "k3", "k4"] if fisheye else ["k1", "k2", "p1", "p2", "k3"], map(float, coeffs)))
+            distortion["model"] = str(model)
+            width = int(a.get("camera_params/"+name+"/width", data["width"]))
+            height = int(a.get("camera_params/"+name+"/height", data["height"]))
+            result["projection"] = {"world_camera": {"p": (m[:3,3]*1000).tolist(), "q": matrixq(m[:3,:3]).tolist()},
+                "intrinsic": {"fx": float(k[0,0])*480/width, "fy": float(k[1,1])*300/height,
+                              "cx": float(k[0,2])*480/width, "cy": float(k[1,2])*300/height}, "distortion": distortion}
+    return result

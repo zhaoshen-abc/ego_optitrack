@@ -182,7 +182,8 @@ class ConversionTests(unittest.TestCase):
                 valid = f["hand_state/left/valid"][:]
                 pos = f["hand_state/left/pos"][:]
                 self.assertTrue(np.isnan(pos[~valid]).all())
-                self.assertFalse(valid[:,1].all())
+                self.assertTrue(valid[:,1].all())
+                self.assertFalse(f["hand_state/left/confidence_valid"][:,1].all())
                 np.testing.assert_array_equal(f["time_stamp/head_state"][:], np.array(times[1:])*1000)
                 name = f["meta_info/frame_name"].asstr()[0]
                 k = f["camera_intrinsics/"+name][:]

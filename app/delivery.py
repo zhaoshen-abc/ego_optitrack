@@ -271,14 +271,14 @@ def convert_pose(pos, ori, world, local=None):
     return p, q
 
 
-def point(row):
+def point(row, require_confidence=True):
     np, _ = libraries()
     p = np.asarray(row.get("p") if row.get("p") is not None else [np.nan]*3, float)
     q = np.asarray(row.get("q") if row.get("q") is not None else [np.nan]*4, float)
     if p.shape != (3,) or q.shape != (4,):
         raise ValueError("Malformed mocap pose")
     pv = bool(np.isfinite(p).all() and row.get("track", True)
-              and (row.get("confidence") is None or row["confidence"] > 0))
+              and (not require_confidence or row.get("confidence") is None or row["confidence"] > 0))
     qv = bool(pv and np.isfinite(q).all() and .9 < np.linalg.norm(q) < 1.1)
     return p/1000 if pv else np.full(3, np.nan), q/np.linalg.norm(q) if qv else np.full(4, np.nan), pv, qv
 
@@ -333,7 +333,7 @@ def load_mocap(root, meta, cfg, warnings):
             if side in layouts and layout != layouts[side]:
                 raise ValueError("Hand joint layout changed within session: " + side)
             layouts[side] = layout
-            found[side] = {b["id"]: dict(b, track=hand.get("track", True)) for b in bones}
+            found[side] = {b["id"]: dict(b, track=hand.get("track", True) and b.get("track", True)) for b in bones}
             signature = tuple((b.get("id"), tuple(b.get("p") or []), tuple(b.get("q") or [])) for b in bones)
             repeated[side] += int(previous.get(side) == signature)
             previous[side] = signature
@@ -357,15 +357,20 @@ def load_mocap(root, meta, cfg, warnings):
         if len(names) != len(layout) or len(set(names)) != len(names) or names.count("wrist") != 1:
             raise ValueError("Configured joint_names must match the recorded layout and contain one wrist")
     warnings.append("SDK wrist/fingertip physical meanings and per-point confidence absence require verification")
+    warnings.append("Hand valid denotes usable SDK coordinates; confidence_valid is separate and neither certifies physical accuracy")
     if any(repeated.values()):
         warnings.append("Repeated hand arrays detected; numerical validity is not tracking freshness")
     hands = {}
     for side, records in lookup.items():
-        values = [[point(r.get(i, {"track": False})) for i, _ in layout] for r in records]
+        # SDK-derived endpoints can have zero confidence despite usable coordinates.
+        # Preserve coordinates separately from the measured-confidence mask.
+        values = [[point(r.get(i, {"track": False}), require_confidence=False) for i, _ in layout] for r in records]
         hands[side] = (np.array([[x[0] for x in f] for f in values]),
                        np.array([[x[1] for x in f] for f in values]),
                        np.array([[x[2] for x in f] for f in values]),
-                       np.array([[x[3] for x in f] for f in values]))
+                       np.array([[x[3] for x in f] for f in values]),
+                       np.array([[point(r.get(i, {"track": False}))[2] and r.get(i, {}).get("confidence") is not None for i, _ in layout] for r in records]),
+                       np.array([[r.get(i, {}).get("confidence") is not None for i, _ in layout] for r in records]))
     links = []
     for finger in ("thumb", "index", "middle", "ring", "pinky"):
         chain = [i for i, n in enumerate(names) if re.fullmatch(finger+r"\d+", n)]
@@ -776,9 +781,13 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 dataset(f, "time_stamp/head_state", target[selected], "int64")
                 dataset(f, "time_stamp/hand_state", target[selected], "int64")
                 dataset(f, "provenance/primary_source_frame_index", selected, "int64")
-                for side, (raw_p, raw_q, pv, qv) in hands.items():
+                for side, (raw_p, raw_q, pv, qv, cv, ck) in hands.items():
                     p, valid = interpolate(times, raw_p, target[selected], pv, int(cfg["max_state_gap_ms"]*1e6), segments=segments)
                     q, ori_valid = interpolate(times, raw_q, target[selected], qv, int(cfg["max_state_gap_ms"]*1e6), True, segments)
+                    _, confidence_valid = interpolate(times, raw_p, target[selected], cv, int(cfg["max_state_gap_ms"]*1e6), segments=segments)
+                    dataset(f, "hand_state/"+side+"/confidence_valid", confidence_valid)
+                    _, confidence_known = interpolate(times, raw_p, target[selected], ck & pv, int(cfg["max_state_gap_ms"]*1e6), segments=segments)
+                    dataset(f, "hand_state/"+side+"/confidence_known", confidence_known)
                     # Wrist must have trustworthy orientation whenever its position is valid.
                     wrist = names.index("wrist")
                     valid[:, wrist] &= ori_valid[:, wrist]
@@ -794,6 +803,10 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     p[~valid] = np.nan; q[~ori_valid] = np.nan
                     for key, value in (("pos", p), ("ori", q), ("valid", valid), ("ori_valid", ori_valid)):
                         dataset(f, "hand_state/"+side+"/"+key, value)
+                    f["hand_state/"+side+"/valid"].attrs["meaning"] = "usable coordinates, not physical tracking certification"
+                    episode.setdefault("hand_joint_support", {})[side] = {
+                        "names": names, "coordinate_valid_frames": valid.sum(axis=0).tolist(),
+                        "confidence_valid_frames": confidence_valid.sum(axis=0).tolist()}
                 dataset(f, "imu/data/"+cfg["imu_name"], "imu/"+cfg["imu_name"]+".csv")
                 for key, value in cfg["imu_calibration"].items():
                     dataset(f, "imu/calibration/"+cfg["imu_name"]+"/"+key, value)
@@ -864,6 +877,8 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                         dataset(f, "camera_params/"+name+"/distortion_model", model)
                         dataset(f, "camera_params/"+name+"/distortion_coeffs", coeffs, "float64")
                         dataset(f, "camera_params/"+name+"/encoding", "jpeg")
+                        dataset(f, "camera_params/"+name+"/width", intr["width"])
+                        dataset(f, "camera_params/"+name+"/height", intr["height"])
                     rigid = ext.get("cameras", {}).get(str(i))
                     t_cam0_camera = None
                     if rigid:

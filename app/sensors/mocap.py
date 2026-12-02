@@ -266,6 +266,8 @@ class MocapSource(threading.Thread):
             conf = float(getattr(b, "Confidence", 0.0) or 0.0)
             if hasattr(b, "Confidence"):
                 item["confidence"] = round(conf, 3)
+            if hasattr(b, "IsTrack"):
+                item["track"] = bool(b.IsTrack)
             return item
 
         out = []

@@ -8,7 +8,7 @@ import shutil
 import threading
 import re
 import struct
-from .layout import control_path, state_root
+from .layout import control_path, state_root, compact
 
 from . import config, handeye, util
 
@@ -144,6 +144,9 @@ def summary(job, eid, root, meta):
 
 
 def get_metadata(job, eid):
+    root = _episode_root(job, eid)
+    if compact(root):
+        return (util.read_json(os.path.join(root, "source_manifest.json"), {}) or {}).get("recording_metadata")
     meta = util.read_json(_meta_path(job, eid), None)
     if meta is None:
         manifest = util.read_json(os.path.join(_episode_root(job, eid), "source_manifest.json"), {}) or {}
@@ -157,6 +160,10 @@ def detail(job, eid):
         return None
     root = _episode_root(job, eid)
     from .postprocess import status
+    if compact(root):
+        manifest = util.read_json(os.path.join(root, "source_manifest.json"), {}) or {}
+        return {"metadata": meta, "quality": manifest.get("quality"), "sync": None,
+                "calibration": None, "processing": status(root), "replay_source": "delivery_hdf5"}
     return {
         "metadata": meta,
         "quality": util.read_json(str(control_path(root, "quality/quality_report.json")), None),
@@ -168,6 +175,12 @@ def detail(job, eid):
 
 def timeline(job, eid):
     root = _episode_root(job, eid)
+    if compact(root):
+        from .delivery_replay import load
+        ts, _ = load(root)
+        return {"times": ts["cameras"][0]["timestamps"] and [f["t"] for f in ts["cameras"][0]["timestamps"]],
+                "cameras": [{"camera": c["camera"], "frames": len(c["timestamps"])} for c in ts["cameras"]],
+                "head": [], "left": [], "right": [], "source": "delivery_hdf5"}
     ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
     if not ts or not ts.get("cameras"):
         return {"times": [], "head": [], "left": [], "right": []}
@@ -223,7 +236,12 @@ def _episode_cache(job, eid):
         if cache_key in CACHE:
             return CACHE[cache_key]
         root = _episode_root(job, eid)
-        ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
+        delivery_data = None
+        if compact(root):
+            from .delivery_replay import load
+            ts, delivery_data = load(root)
+        else:
+            ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
         if not ts:
             return None
         cams = []
@@ -254,7 +272,7 @@ def _episode_cache(job, eid):
                 if "fh" in camera:
                     camera["fh"].close()
             raise
-        entry = {"root": root, "cams": cams}
+        entry = {"root": root, "cams": cams, "delivery_data": delivery_data}
         if len(CACHE) >= CACHE_MAX:
             old = next(iter(CACHE))
             for c in CACHE[old]["cams"]:
@@ -345,6 +363,9 @@ def replay_handeye(job, eid, he_id=None):
 
 
 def _replay_pose(entry, t, item):
+    if entry.get("delivery_data"):
+        from .delivery_replay import pose
+        return pose(entry["delivery_data"], t)
     offset = float((item or {}).get("offset_ms") or 0.0) / 1000.0
     row = _mocap_frame(entry, t + offset)
     return {"t": t, "mocap_t": row.get("t") if row else None,
@@ -361,7 +382,9 @@ def frame_message(job, eid, t, request_id=None, he_id=None):
         return None
     if not entry["cams"]:
         raise ValueError("Episode has no playable camera frames")
-    item = replay_handeye(job, eid, he_id)
+    item = None if entry.get("delivery_data") else replay_handeye(job, eid, he_id)
+    if entry.get("delivery_data") and he_id:
+        raise ValueError("Published HDF5 replay uses its exported calibration; candidate comparison requires original data")
     for cam in entry["cams"]:
         k = _nearest(cam["times"], t)
         if k is None:
@@ -389,6 +412,10 @@ def frame_message(job, eid, t, request_id=None, he_id=None):
                         raise ValueError("Replay JPEG encode failed")
                     jpg = encoded.tobytes()
                 cam["last_index"], cam["last_jpeg"] = k, jpg
+        camera_pose = _replay_pose(entry, cam["times"][k], item)
+        if entry.get("delivery_data"):
+            from .delivery_replay import pose
+            camera_pose = pose(entry["delivery_data"], cam["times"][k], cam["stream_name"])
         yield {
             "type": "replay.camera",
             "episode_id": eid,
@@ -397,7 +424,7 @@ def frame_message(job, eid, t, request_id=None, he_id=None):
             "stream_name": cam["stream_name"],
             "frame_id": cam["frame_ids"][k],
             "t": cam["times"][k],
-            "pose": _replay_pose(entry, cam["times"][k], item),
+            "pose": camera_pose,
             "request_id": request_id,
             "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"),
         }

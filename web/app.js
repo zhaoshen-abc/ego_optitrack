@@ -374,7 +374,7 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
     const dis = cam.distortion || {};
     const model = String(dis.model || "").toLowerCase();
     /* 鱼眼（Kannala-Brandt4）：θd = θ(1 + k1θ² + k2θ⁴ + k3θ⁶ + k4θ⁸) */
-    if (model.indexOf("kannala") >= 0 || model.indexOf("fisheye") >= 0 || model.indexOf("kb") >= 0) {
+    if (model.indexOf("kannala") >= 0 || model.indexOf("fisheye") >= 0 || model.indexOf("kb") >= 0 || model.indexOf("equidistant") >= 0) {
       const r = Math.hypot(pi[0], pi[1]);
       const th = Math.atan2(r, pi[2]);
       const t2 = th * th;
@@ -1633,6 +1633,11 @@ async function toggleReplayOverlay(on) {
   await fillRepHeOptions();
   const p = await refreshOverlay(null, OV.repHe, S.replay);
   OV.repParams = p;
+  if (p && p.source === "delivery_hdf5") {
+    OV.repHe = "";
+    const selection = $("#rp-he");
+    if (selection) { selection.value = ""; selection.disabled = true; }
+  }
   if (!p || !p.handeye) {
     OV.repOn = false;
     const chk = $("#rp-overlay");
@@ -1643,7 +1648,8 @@ async function toggleReplayOverlay(on) {
   }
   if (info) {
     info.textContent = (p.handeye.name || p.handeye.id) +
-      (p.handeye.source === "session" ? " · 本 Episode 标定"
+      (p.handeye.source === "delivery" ? " · 与上传文件一致"
+        : p.handeye.source === "session" ? " · 本 Episode 标定"
         : p.handeye.source === "candidate" ? " · 对比标定" : " · 当前选用标定");
   }
   if (S.replay) seekNow(true);
@@ -1875,7 +1881,16 @@ function paintReplay() {
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         if (best.pose) {
           ctx.canvas.style.display = "block";
-          drawProjectionOn(ctx, i, best.pose.rigids, best.pose.hands, best.params);
+          let params = best.params, rigids = best.pose.rigids;
+          if (best.pose.source === "delivery_hdf5") {
+            const projection = best.pose.projection;
+            const identity = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+            params = projection ? {head_rigid_id:0, head_rigid:0, handeye:{T_cam0_head:identity}, cameras:{
+              [i]: {rot:[1,0,0,0,1,0,0,0,1],trans:[0,0,0],intrinsic:projection.intrinsic,distortion:projection.distortion}}}
+              : {cameras:{}};
+            if (projection) rigids = {0:{...projection.world_camera,track:true}};
+          }
+          drawProjectionOn(ctx, i, rigids, best.pose.hands, params);
         }
       }
       const primary = rp.cameraIds.length ? rp.cameraIds[0] : 0;

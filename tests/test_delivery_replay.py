@@ -1,0 +1,53 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import cv2
+import h5py
+import numpy as np
+from app import config, episodes
+from app.avi import MjpegAviWriter
+
+
+class PublishedReplayTests(unittest.TestCase):
+    def test_replay_uses_only_published_files_and_does_not_apply_offset_again(self):
+        name = "CAMERA_HEAD_STEREO_FISHEYE_0"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"task"/"episode"
+            (root/"rgb").mkdir(parents=True)
+            (root/"source_manifest.json").write_text(json.dumps({"recording_metadata": {"session_uuid":"test"}}))
+            with h5py.File(root/"episode.hdf5", "w") as f:
+                ts = np.array([1_000_000_000, 1_033_333_333], dtype=np.int64)
+                f["time_stamp/frame/"+name] = ts
+                f["time_stamp/head_state"] = ts
+                f["time_stamp/hand_state"] = ts
+                f["meta_info/joint_names"] = np.array(["wrist", "thumb4"], dtype=h5py.string_dtype())
+                f["head_state/pos"] = [[0,0,0],[0,0,0]]
+                f["head_state/ori"] = [[0,0,0,1],[0,0,0,1]]
+                f["head_state/valid"] = [True, True]
+                for side in ("left", "right"):
+                    f["hand_state/"+side+"/pos"] = [[[0,0,1],[.1,0,1]],[[0,0,1],[.2,0,1]]]
+                    f["hand_state/"+side+"/ori"] = np.tile([0,0,0,1], (2,2,1))
+                    f["hand_state/"+side+"/valid"] = [[True,False],[True,True]]
+                f["camera_extrinsics/"+name] = np.tile(np.eye(4), (2,1,1))
+                f["distorted_camera_intrinsics/"+name] = np.eye(3)
+                f["camera_params/"+name+"/distortion_model"] = "equidistant"
+                f["camera_params/"+name+"/distortion_coeffs"] = [.1,.2,.3,.4]
+            writer = MjpegAviWriter(root/"rgb"/(name+".avi"), 2,2)
+            for _ in range(2):
+                writer.write(cv2.imencode(".jpg", np.zeros((2,2,3), np.uint8))[1].tobytes())
+            writer.close()
+            with patch.object(config, "EPISODES_DIR", directory), \
+                    patch.object(episodes, "control_path", side_effect=AssertionError("hidden state read")):
+                timeline = episodes.timeline("task", "episode")
+                self.assertEqual(len(timeline["times"]), 2)
+                first = list(episodes.frame_message("task", "episode", 0))[0]
+                second = list(episodes.frame_message("task", "episode", timeline["times"][1]))[0]
+                self.assertEqual(len(first["pose"]["hands"][0]["bones"]), 1)
+                self.assertEqual(len(second["pose"]["hands"][0]["bones"]), 2)
+                self.assertEqual(second["pose"]["hands"][0]["bones"][1]["p"], [200,0,1000])
+                self.assertEqual(first["pose"]["projection"]["distortion"]["k4"], .4)
+            with episodes.CACHE_LOCK:
+                for camera in episodes.CACHE.pop(("task", "episode"))["cams"]:
+                    camera["fh"].close()

@@ -144,6 +144,11 @@ def overlay_payload(sid=None, he_id=None, job=None, eid=None):
     否则指定 session 时优先用该数据归档时的头眼标定（calibration/handeye.json），
     旧数据没有快照则回退到当前选中的标定。
     """
+    if job and eid:
+        from .layout import compact
+        if compact(episodes._episode_root(job, eid)):
+            return {"handeye": {"id": "delivery_hdf5", "name": "交付 HDF5 内置相机姿态", "source": "delivery"},
+                    "cameras": {}, "head_rigid_id": 0, "source": "delivery_hdf5"}
     calib = state.get_state().get("camera_calibration") or \
         util.read_json(config.CAMERA_CALIB_FILE, None) or {}
     ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None) or {}
