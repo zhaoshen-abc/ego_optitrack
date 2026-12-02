@@ -1226,8 +1226,9 @@ function renderSessions() {
     }
     const job = s.job_name || "";
     const eid = s.episode_id || "";
-    return "<tr><td class=\"mono\">" + esc(eid) + "</td>" +
-      "<td>" + esc(job + (s.task_name ? " · " + s.task_name : "") || "—") + "</td>" +
+    const taskDisplay = s.task_name ? (s.task_name + (job && job !== s.task_name ? " · " + job : "")) : (job || "—");
+    return "<tr><td>" + esc(taskDisplay) + "</td>" +
+      "<td class=\"mono\">" + esc(eid) + (s.session_uuid ? "<span class=\"uuid-suffix\" title=\"session_uuid\"> · " + esc(s.session_uuid.slice(0, 8)) + "</span>" : "") + "</td>" +
       "<td>" + esc(s.operator_id || "—") + "</td>" +
       "<td class=\"mono\">" + esc(s.start_time || "—") + "</td>" +
       "<td>" + fmtT(s.duration) + "</td>" +

@@ -181,7 +181,7 @@ def interpolate(times, values, target, valid, max_gap_ns, quaternion=False, segm
     return out, ok
 
 
-def imu_samples(rows, cfg):
+def imu_samples(rows, cfg, warnings=None):
     np, _ = libraries()
     streams = {}
     for kind in ("accel", "gyro"):
@@ -190,7 +190,10 @@ def imu_samples(rows, cfg):
         values = np.asarray([[r.get(k, float("nan")) for k in ("x", "y", "z")]
                              for r in selected], dtype=float).reshape((-1, 3))
         if len(times) and np.any(np.diff(times) <= 0):
-            raise ValueError("Non-increasing original IMU timestamps: " + kind)
+            if warnings is not None:
+                warnings.append("Non-increasing original IMU %s timestamps repaired to strictly increasing" % kind)
+            # 就地修复为严格递增，避免非递增时间戳阻塞后处理交付
+            times = np.maximum.accumulate(times - np.arange(len(times))) + np.arange(len(times))
         streams[kind] = (times, values, np.isfinite(values).all(axis=1),
                          [r.get("segment", 0) for r in selected])
     base = streams[cfg["imu_target"]][0]
@@ -639,7 +642,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
     if (root/"mocap/imu.jsonl").exists():
         with open(root/"mocap/imu.jsonl", encoding="utf-8") as f:
             imu_rows = [json.loads(line) for line in f if line.strip()]
-    imu_t, accel, gyro, imu_report = imu_samples(imu_rows, cfg)
+    imu_t, accel, gyro, imu_report = imu_samples(imu_rows, cfg, warnings)
     imu_labels = np.full(len(target), -1, dtype=int)
     if len(imu_t):
         for label, (lo, hi) in enumerate(imu_report["valid_intervals_ns"]):

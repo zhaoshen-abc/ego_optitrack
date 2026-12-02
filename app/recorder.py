@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import uuid
 
 from . import config, handeye, state, util
 from .avi import MjpegAviWriter
@@ -144,8 +145,10 @@ class Recorder(object):
             self.cam_preview = {}
             self.last_error = ""
             settings = config.load_settings()
+            session_uuid = uuid.uuid4().hex
             self.meta = {
                 "schema": "ego-episode-v1",
+                "session_uuid": session_uuid,
                 "job_name": job_slug,
                 "episode_id": eid,
                 "task_snapshot": dict(task),

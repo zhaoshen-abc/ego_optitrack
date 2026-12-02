@@ -116,6 +116,8 @@ def summary(job, eid, root, meta):
             upload_error = up.get("error")
     return {
         "job_name": job,
+        "task_slug": job,
+        "session_uuid": meta.get("session_uuid"),
         "episode_id": eid,
         "task_id": meta.get("task_id"),
         "task_name": meta.get("task_name"),

@@ -44,7 +44,13 @@ def enqueue(root, patch=None):
         if busy(root):
             return status(root)
         previous = status(root)
-        request = {"state": "queued", "job_id": uuid.uuid4().hex,
+        # 每个 episode 对应一个稳定的、唯一的 session_uuid；
+        # 已有就复用（同一次录制重复后处理不会改变交付路径），没有（老数据）就兜底生成。
+        session_uuid = meta.get("session_uuid") or uuid.uuid4().hex
+        task_slug = meta.get("job_name") or Path(root).parent.name or "untitled"
+        request = {"state": "queued",
+                   "task_slug": task_slug,
+                   "session_uuid": session_uuid,
                    "queued_at": util.now_iso(), "config": patch,
                    "previous_output": previous.get("output")}
         util.write_json(os.path.join(root, "processing.json"), request)
@@ -91,7 +97,7 @@ def _run(root, request):
                        warnings=["Delivery disabled by configuration"])
         else:
             output = os.path.join(config.EXPORT_DIR, "deliveries",
-                                  Path(root).name, request["job_id"])
+                                  request["task_slug"], request["session_uuid"])
 
             def progress(done, total):
                 job.update(episodes_done=done, episodes_total=total)
