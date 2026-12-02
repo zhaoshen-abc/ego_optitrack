@@ -13,6 +13,20 @@ from app.avi import MjpegAviWriter
 
 
 class ReplayTests(unittest.TestCase):
+    def test_pose_queries_use_actual_camera_times_and_episode_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"task"/"episode"
+            (root/"calibration").mkdir(parents=True)
+            (root/"calibration/handeye.json").write_text(json.dumps({"offset_ms": 30.022}))
+            with patch.object(config, "EPISODES_DIR", directory), \
+                    patch.object(episodes.handeye, "active", return_value={"offset_ms": 45.2}):
+                item = episodes.replay_handeye("task", "episode")
+                self.assertEqual(item["offset_ms"], 30.022)
+                with patch.object(episodes, "_mocap_frame", return_value={"rigids": {}, "t": 1.05}) as query:
+                    pose = episodes._replay_pose({}, 1.02, item)
+                    query.assert_called_once_with({}, 1.050022)
+                    self.assertEqual(pose["t"], 1.02)
+
     def tearDown(self):
         with episodes.CACHE_LOCK:
             for entry in episodes.CACHE.values():
@@ -35,9 +49,13 @@ class ReplayTests(unittest.TestCase):
             (root/"rgb/frame_timestamps.json").write_text(json.dumps(timestamps))
             for name in ("cam0.idx.json", "cam0.preview.idx.json"):
                 (root/"rgb"/name).write_text(json.dumps({"data_offset": 1, "entries": [[99999,100]]}))
-            with patch.object(config, "EPISODES_DIR", directory), patch.object(episodes.handeye, "active", return_value=None):
+            with patch.object(config, "EPISODES_DIR", directory), patch.object(episodes.handeye, "active", return_value=None), \
+                    patch.object(episodes, "_mocap_frame", return_value=None) as pose_query:
                 first = list(episodes.frame_message("task", "episode_000001", 0, "request1"))[0]
                 second = list(episodes.frame_message("task", "episode_000001", .12, "request2"))[0]
+                self.assertEqual(first["pose"]["t"], .02)
+                self.assertEqual(second["pose"]["t"], .12)
+                self.assertEqual([call.args[1] for call in pose_query.call_args_list], [.02, 0, .12, .12])
             def decode(message):
                 return cv2.imdecode(np.frombuffer(base64.b64decode(message["image"].split(",")[1]), np.uint8), cv2.IMREAD_COLOR)
             self.assertEqual(first["frame_id"], 4)

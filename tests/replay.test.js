@@ -26,7 +26,7 @@ const ctx = {
   $: element, fmtT: (time) => String(Math.floor(time)),
   toast: (message) => errors.push(message), console,
   sendWS: (command, data) => { sent.push(data); return "r" + sent.length; },
-  paintReplayMocap: () => {},
+  paintReplayMocap: () => {}, applyReplayPose: () => {}, drawProjectionOn: () => {},
   fetch: async () => ({ blob: async () => ({}) }),
   createImageBitmap: async () => ({ close() {} }),
 };
@@ -44,6 +44,19 @@ function reset() {
   return ctx.S.replay;
 }
 async function run() {
+  // Network receipt must not paint overlays; display the pose bound to the selected bitmap.
+  let projected = [];
+  ctx.drawProjectionOn = (ctx, camera, rigids) => projected.push(rigids.id);
+  let sync = reset();
+  ctx.OV.repOn = true;
+  ctx.OV.repCtx = [{canvas:{width:480,height:300,style:{}},clearRect(){}}];
+  sync.caches[0].push({t:0,key:"old",bmp:{},pose:{rigids:{id:"old"},hands:[]}},
+    {t:.1,key:"new",bmp:{},pose:{rigids:{id:"new"},hands:[]}});
+  ctx.paintReplay();
+  assert.deepEqual(projected,["old"]);
+  sync.t=.1; ctx.paintReplay();
+  assert.deepEqual(projected,["old","new"],"Overlay must advance only with its video frame");
+  ctx.OV.repOn = false;
   let rp = reset();
   ctx.seekNow(false);
   for (let i=0; i<50; i++) { now += 20; ctx.replayLoop(now); }

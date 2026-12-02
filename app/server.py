@@ -137,7 +137,7 @@ def resolve_head_rigid():
     return None
 
 
-def overlay_payload(sid=None, he_id=None):
+def overlay_payload(sid=None, he_id=None, job=None, eid=None):
     """前端投影所需的全部参数：标定、cam0→cam_i 外参、480 宽内参。
 
     he_id 指定时强制使用该标定（用于回放对比多组候选外参）；
@@ -147,6 +147,11 @@ def overlay_payload(sid=None, he_id=None):
     calib = state.get_state().get("camera_calibration") or \
         util.read_json(config.CAMERA_CALIB_FILE, None) or {}
     ext = util.read_json(config.CAMERA_EXTRINSIC_FILE, None) or {}
+    if job and eid:
+        root = episodes._episode_root(job, eid)
+        from .layout import control_path
+        calib = util.read_json(str(control_path(root, "calibration/camera_calibration.json")), None) or calib
+        ext = util.read_json(str(control_path(root, "calibration/camera_extrinsic.json")), None) or ext
     intrinsics = {}
     distortions = {}
     for cam in calib.get("cameras") or []:
@@ -182,7 +187,11 @@ def overlay_payload(sid=None, he_id=None):
             "distortion": distortions.get(i) or {},
         }
     item = None
-    if he_id:
+    if job and eid:
+        item = episodes.replay_handeye(job, eid, he_id)
+        if item:
+            item = dict(item, source="candidate" if he_id else "session")
+    if he_id and item is None:
         rec = handeye.active() if he_id == "active" else handeye.get(he_id)
         if rec and rec.get("T_cam0_head"):
             item = {"id": rec.get("id"), "name": rec.get("name") or "",
@@ -324,7 +333,7 @@ class App(object):
                 if not episodes.exists(job, eid):
                     self._reply(client, rid, False, "Episode 不存在")
                     return
-                for m in episodes.frame_message(job, eid, t, rid):
+                for m in episodes.frame_message(job, eid, t, rid, msg.get("handeye_id")):
                     client.send(m)
                 self._reply(client, rid, True)
             else:
@@ -389,7 +398,8 @@ class App(object):
         if path == "/api/handeye/delete" and method == "POST":
             return handeye.delete(body.get("id"))
         if path == "/api/overlay":
-            return overlay_payload(query.get("session"), query.get("handeye"))
+            return overlay_payload(query.get("session"), query.get("handeye"),
+                                   query.get("job_name"), query.get("episode_id"))
         if path == "/api/tasks":
             if method == "POST":
                 return tasks.create_task(body)

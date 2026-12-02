@@ -267,11 +267,15 @@ function clearReplayOverlays() {
   $$("#modal-root .cam-overlay").forEach((el) => { el.style.display = "none"; });
 }
 
-async function refreshOverlay(sid, heId) {
+async function refreshOverlay(sid, heId, episode) {
   let url = "/api/overlay";
   const qs = [];
   if (sid) qs.push("session=" + encodeURIComponent(sid));
   if (heId) qs.push("handeye=" + encodeURIComponent(heId));
+  if (episode) {
+    qs.push("job_name=" + encodeURIComponent(episode.job));
+    qs.push("episode_id=" + encodeURIComponent(episode.eid));
+  }
   if (qs.length) url += "?" + qs.join("&");
   try {
     OV.params = await API(url);
@@ -1406,11 +1410,10 @@ const RP = { rigids: {}, hands: [], trails: {}, yaw: 0.72, pitch: 0.26, zoom: 1,
 function onReplayPose(m) {
   const rp = S.replay;
   if (!rp || m.episode_id !== rp.eid || m.job_name !== rp.job || m.request_id !== rp.pending || rp.forceSeek) return;
-  if (OV.repOn) {
-    const g = replayOverlayGroup(m.request_id);
-    g.pose = { t: Number(m.t) || 0, rigids: m.rigids || {}, hands: m.hands || [] };
-    drawReplayOverlayAll(m.request_id);
-  }
+  // Receipt is not presentation: per-camera poses are painted with decoded frames.
+}
+
+function applyReplayPose(m) {
   RP.rigids = m.rigids || {};
   RP.hands = m.hands || [];
   RP.frame = m.frame || 0;
@@ -1628,7 +1631,7 @@ async function toggleReplayOverlay(on) {
     return;
   }
   await fillRepHeOptions();
-  const p = await refreshOverlay(S.replay && S.replay.sid, OV.repHe);
+  const p = await refreshOverlay(null, OV.repHe, S.replay);
   OV.repParams = p;
   if (!p || !p.handeye) {
     OV.repOn = false;
@@ -1775,7 +1778,8 @@ function seekNow(force) {
   rp.pendingTarget = target;
   rp.pendingCameras = new Set();
   rp.seq += 1;
-  rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: target });
+  rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: target,
+    handeye_id: OV.repHe || null });
   if (!rp.pending) replayError("回放连接已断开，请等待服务重新连接后重试");
   rp.pendingAt = now;
   updateRange();
@@ -1866,6 +1870,16 @@ function paintReplay() {
     try {
       cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
       cell.key = best.key;  // 只在真正画成功后记录，避免绘制失败后永久跳过
+      if (OV.repOn && OV.repCtx && OV.repCtx[i]) {
+        const ctx = OV.repCtx[i];
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        if (best.pose) {
+          ctx.canvas.style.display = "block";
+          drawProjectionOn(ctx, i, best.pose.rigids, best.pose.hands, best.params);
+        }
+      }
+      const primary = rp.cameraIds.length ? rp.cameraIds[0] : 0;
+      if (i === primary && best.pose) applyReplayPose(best.pose);
       rp.lastFrameAt = performance.now();
     } catch (e) { /* 位图已失效时跳过，等下一帧 */ }
   }
@@ -1882,11 +1896,7 @@ function replayFeed(m) {
   if (!isFinite(t)) return;
   const key = i + "|" + m.frame_id + "|" + t;
   if (rp.caches[i].some((item) => item.key === key)) { rp.pendingCameras.add(i); return; }
-  if (OV.repOn) {
-    const g = replayOverlayGroup(m.request_id);
-    g.cams[i] = t;
-    if (g.pose) drawReplayOverlay(m.request_id, i);
-  }
+  const params = OV.repParams;
   rp.inflight += 1;
   const generation = rp.generation;
   fetch(m.image).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((bmp) => {
@@ -1896,7 +1906,7 @@ function replayFeed(m) {
     const cache = rp.caches[i];
     let j = cache.length;
     while (j > 0 && cache[j - 1].t > t) j--;
-    cache.splice(j, 0, { t, key, bmp });
+    cache.splice(j, 0, { t, key, bmp, pose: m.pose, params });
     if (cache.length > 24) {
       const cut = cache.splice(0, cache.length - 24);
       cut.forEach((it) => { try { it.bmp.close(); } catch (e) {} });

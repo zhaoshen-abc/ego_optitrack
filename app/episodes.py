@@ -337,13 +337,31 @@ def _nearest(times, t):
     return i if (times[i] - t) <= (t - times[i - 1]) else i - 1
 
 
-def frame_message(job, eid, t, request_id=None):
+def replay_handeye(job, eid, he_id=None):
+    if he_id:
+        return handeye.active() if he_id == "active" else handeye.get(he_id)
+    root = _episode_root(job, eid)
+    return util.read_json(str(control_path(root, "calibration/handeye.json")), None) or handeye.active()
+
+
+def _replay_pose(entry, t, item):
+    offset = float((item or {}).get("offset_ms") or 0.0) / 1000.0
+    row = _mocap_frame(entry, t + offset)
+    return {"t": t, "mocap_t": row.get("t") if row else None,
+            "frame": row.get("frame") if row else None,
+            "rigids": {rid: {"p": rb.get("p"), "q": rb.get("q"), "track": bool(rb.get("track"))}
+                       for rid, rb in ((row or {}).get("rigids") or {}).items()},
+            "hands": (row or {}).get("hands") or []}
+
+
+def frame_message(job, eid, t, request_id=None, he_id=None):
     """按时间取四路最近帧，返回可直接 base64 显示的 JPEG。"""
     entry = _episode_cache(job, eid)
     if not entry:
         return None
     if not entry["cams"]:
         raise ValueError("Episode has no playable camera frames")
+    item = replay_handeye(job, eid, he_id)
     for cam in entry["cams"]:
         k = _nearest(cam["times"], t)
         if k is None:
@@ -379,30 +397,22 @@ def frame_message(job, eid, t, request_id=None):
             "stream_name": cam["stream_name"],
             "frame_id": cam["frame_ids"][k],
             "t": cam["times"][k],
+            "pose": _replay_pose(entry, cam["times"][k], item),
             "request_id": request_id,
             "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"),
         }
 
-    offset = 0.0
-    item = handeye.active()
-    if item:
-        try:
-            offset = float(item.get("offset_ms") or 0.0) / 1000.0
-        except (TypeError, ValueError):
-            offset = 0.0
-    row = _mocap_frame(entry, t + offset)
-    if row:
-        rigids = {rid: {"p": rb.get("p"), "q": rb.get("q"), "track": bool(rb.get("track"))}
-                  for rid, rb in (row.get("rigids") or {}).items()}
+    pose = _replay_pose(entry, t, item)
+    if pose:
         yield {
             "type": "replay.pose",
             "episode_id": eid,
             "job_name": job,
             "t": round(t, 4),
-            "mocap_t": row.get("t"),
-            "frame": row.get("frame"),
-            "rigids": rigids,
-            "hands": row.get("hands") or [],
+            "mocap_t": pose["mocap_t"],
+            "frame": pose["frame"],
+            "rigids": pose["rigids"],
+            "hands": pose["hands"],
             "request_id": request_id,
         }
 
