@@ -1,0 +1,45 @@
+import http.client
+import json
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+
+from app import episodes, tos_upload
+from app.server import App, make_handler
+
+
+class UploadAPITests(unittest.TestCase):
+    def test_http_start_pause_and_status(self):
+        app = App.__new__(App)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(tos_upload, "_PAUSED", True), \
+                    patch.object(tos_upload, "recover") as recover, \
+                    patch.object(episodes, "trigger_upload_all") as upload_all:
+                def request(method, body=None):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        conn.request(method, "/api/uploads/control",
+                                     body=json.dumps(body) if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        return response.status, json.loads(response.read())
+                    finally:
+                        conn.close()
+
+                self.assertEqual(request("GET"), (200, {"paused": True, "active": 0}))
+                self.assertEqual(request("POST", {"paused": False})[0], 200)
+                self.assertFalse(request("GET")[1]["paused"])
+                recover.assert_called_once()
+                upload_all.assert_called_once()
+                self.assertEqual(request("POST", {"paused": True})[0], 200)
+                self.assertTrue(request("GET")[1]["paused"])
+                self.assertEqual(request("POST", {"paused": "false"})[0], 400)
+                upload_all.assert_called_once()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)

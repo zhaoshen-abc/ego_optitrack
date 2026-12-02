@@ -1330,9 +1330,22 @@ async function uploadSession(job, eid) {
   } catch (e) { toast(e.message, true); }
 }
 
+async function setUploadPaused(paused) {
+  try {
+    return await API("/api/uploads/control", {
+      method: "POST", body: JSON.stringify({paused}),
+    });
+  } catch (e) {
+    if (/未知接口|HTTP 404/.test(e.message)) {
+      throw new Error("后台尚未加载上传控制接口：请 git pull 后重新运行启动.bat，再按 Ctrl+F5 刷新（不要在录制中重启）");
+    }
+    throw e;
+  }
+}
+
 async function uploadAll() {
   try {
-    await API("/api/uploads/control", { method: "POST", body: JSON.stringify({paused: false}) });
+    await setUploadPaused(false);
     toast("上传已开启，未完成的数据已加入队列");
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
@@ -1340,7 +1353,7 @@ async function uploadAll() {
 
 async function pauseUploads() {
   try {
-    await API("/api/uploads/control", { method: "POST", body: JSON.stringify({paused: true}) });
+    await setUploadPaused(true);
     toast("已请求暂停上传，正在传输的文件完成后停止");
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
