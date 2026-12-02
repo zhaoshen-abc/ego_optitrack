@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import queue
+import copy
 
 from . import config, handeye, state, util
 from .avi import MjpegAviWriter
@@ -103,21 +104,45 @@ class Recorder(object):
         self.write_queue = queue.Queue(maxsize=4096)
         self.ingress_lock = threading.Lock()
         self.stop_host = None
+        self.io_stats = self._new_io_stats()
         self._writer_thread = threading.Thread(target=self._write_loop, daemon=True)
         self._writer_thread.start()
+
+    @staticmethod
+    def _new_io_stats():
+        return {"accepted": {}, "overflow": {}, "queue_peak": 0,
+                "source_frame_id_gaps": {}, "source_frame_id_resets": {}, "last_source_frame_id": {},
+                "max_queue_wait_ms": 0.0, "max_write_ms": 0.0}
 
     def enqueue_sample(self, kind, *args):
         with self.ingress_lock:
             if not self.capturing:
                 return
             try:
-                self.write_queue.put_nowait((self.epoch, kind, args))
+                label = "camera%d" % args[0] if kind == "camera" else (args[0] if kind == "imu" else kind)
+                if kind == "camera":
+                    fid = int(args[3])
+                    last = self.io_stats["last_source_frame_id"].get(label)
+                    if last is not None and fid > last+1:
+                        gaps = self.io_stats["source_frame_id_gaps"]
+                        gaps[label] = gaps.get(label, 0) + fid-last-1
+                    elif last is not None and fid < last:
+                        resets = self.io_stats["source_frame_id_resets"]
+                        resets[label] = resets.get(label, 0) + 1
+                    self.io_stats["last_source_frame_id"][label] = fid
+                self.write_queue.put_nowait((self.epoch, kind, args, time.perf_counter()))
+                accepted = self.io_stats["accepted"]
+                accepted[label] = accepted.get(label, 0) + 1
+                self.io_stats["queue_peak"] = max(self.io_stats["queue_peak"], self.write_queue.qsize())
             except queue.Full:
+                overflow = self.io_stats["overflow"]
+                overflow[label] = overflow.get(label, 0) + 1
                 self.last_error = "Recording write queue overflow; data incomplete"
 
     def _write_loop(self):
         while True:
-            epoch, kind, args = self.write_queue.get()
+            epoch, kind, args, enqueued_at = self.write_queue.get()
+            started = time.perf_counter()
             try:
                 if epoch == self.epoch:
                     getattr(self, "add_" + kind)(*args)
@@ -125,6 +150,9 @@ class Recorder(object):
                 self.last_error = "Recording write failure: %s" % error
                 util.log(self.last_error)
             finally:
+                with self.ingress_lock:
+                    self.io_stats["max_queue_wait_ms"] = max(self.io_stats["max_queue_wait_ms"], (started-enqueued_at)*1000)
+                    self.io_stats["max_write_ms"] = max(self.io_stats["max_write_ms"], (time.perf_counter()-started)*1000)
                 self.write_queue.task_done()
 
     # ------------------------------------------------------------------ 状态
@@ -176,10 +204,12 @@ class Recorder(object):
             self.cam_writers = {}
             self.cam_preview = {}
             self.last_error = ""
+            self.io_stats = self._new_io_stats()
             settings = config.load_settings()
             session_uuid = uuid.uuid4().hex
             self.meta = {
                 "schema": "ego-episode-v1",
+                "capture_build": config.CAPTURE_BUILD,
                 "session_uuid": session_uuid,
                 "job_name": job_slug,
                 "episode_id": eid,
@@ -338,6 +368,7 @@ class Recorder(object):
             cam_times = self.cam_times
             mocap_count, imu_count = self.mocap_count, self.imu_count
             recording_error = self.last_error
+            io_stats = copy.deepcopy(self.io_stats)
             end_time = util.now_iso()
             camera_drops = state.get_state().get("camera_drops")
             self.cam_writers = {}
@@ -373,6 +404,7 @@ class Recorder(object):
                         "camera": {str(i): len(v) for i, v in cam_times.items()},
                     },
                     camera_drops=camera_drops, recording_error=recording_error or None)
+        meta["capture_io"] = io_stats
         meta["camera_drops_scope"] = "connection-cumulative; not episode counts"
         meta["camera_diagnostics"] = {
             str(i): {"written": len(rows),
@@ -381,6 +413,14 @@ class Recorder(object):
                      "first_t": rows[0]["t"] if rows else None,
                      "last_t": rows[-1]["t"] if rows else None}
             for i, rows in cam_times.items()}
+        for i, rows in cam_times.items():
+            gaps = [{"after_frame": a["frame"], "before_frame": b["frame"],
+                     "t": b["t"], "device_gap_ms": round((b["ts_us"]-a["ts_us"])/1000, 3),
+                     "host_gap_ms": round((b["host"]-a["host"])*1000, 3)}
+                    for a,b in zip(rows, rows[1:])
+                    if b["frame"] > a["frame"]+1 or b["ts_us"]-a["ts_us"] > 50000]
+            meta["camera_diagnostics"][str(i)].update(gap_events=len(gaps), gap_examples=gaps[:100],
+                received=io_stats["accepted"].get("camera%d" % i, 0))
         util.write_json(os.path.join(root, "metadata.json"), meta)
         util.write_json(os.path.join(root, "rgb", "frame_timestamps.json"), {
             "schema": "ego-rgb-timestamps-v1",

@@ -52,9 +52,11 @@ def payload_files(directory):
 
 
 def digest(file):
+    from .workload import wait_for_capture_idle
     result = hashlib.sha256()
     with open(file, "rb") as stream:
         for chunk in iter(lambda: stream.read(1024*1024), b""):
+            wait_for_capture_idle()
             result.update(chunk)
     return result.hexdigest()
 
@@ -128,6 +130,8 @@ def _run(output, saved):
         checkpoints = (state_root(directory) if compact(directory) else directory) / _CHECKPOINTS
         checkpoints.mkdir(exist_ok=True)
         for file in files:
+            from .workload import wait_for_capture_idle
+            wait_for_capture_idle()
             relative = file.relative_to(directory).as_posix()
             if relative in uploaded:
                 continue

@@ -799,6 +799,8 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     dataset(f, "imu/calibration/"+cfg["imu_name"]+"/"+key, value)
                 frame_names = []
                 for camera in cameras:
+                    from .workload import wait_for_capture_idle
+                    wait_for_capture_idle()
                     i = camera["camera"]; ts = camera_times[i]
                     chosen = np.flatnonzero((ts >= lo) & (ts <= hi))
                     if cfg["preserve_recording"]:

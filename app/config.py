@@ -75,7 +75,9 @@ MOCAP_FPS = 120
 
 # 头环 IMU（Orbbec 内置加速度计/陀螺仪）：量程/采样率交给设备默认档
 # （EGOPro 不提供 4g/200Hz 档，显式指定会导致四目流启动失败）
-IMU_ENABLED = True
+IMU_ENABLED = os.environ.get("EGO_IMU_ENABLED", "1").lower() not in ("0", "false", "no")
+CAM_RECORD_PREVIEW_INTERVAL = 0.25  # 录制时预览 4fps；原始视频仍为 30fps
+CAPTURE_BUILD = "capture-diagnostics-v2"
 IMU_ACCEL_FS = -1      # OB_ACCEL_FS_UNKNOWN = 由设备决定
 IMU_GYRO_FS = -1       # OB_GYRO_FS_UNKNOWN = 由设备决定
 IMU_RATE = 0           # 设备默认档（显式 200Hz/4g 档 EGOPro 不支持）

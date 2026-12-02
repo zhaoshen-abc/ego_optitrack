@@ -4,6 +4,8 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+import queue
+import threading
 from unittest.mock import patch
 
 import cv2
@@ -13,6 +15,26 @@ from app import config, recorder
 
 
 class RecorderTests(unittest.TestCase):
+    def test_ingress_gaps_and_overflow_are_separate(self):
+        r = recorder.Recorder()
+        r.mode = "recording"
+        entered, release = threading.Event(), threading.Event()
+        def write(*args):
+            entered.set()
+            release.wait(5)
+        r.add_camera = write
+        r.enqueue_sample("camera", 0, b"jpeg", None, 1, 1, 1)
+        self.assertTrue(entered.wait(2))
+        r.enqueue_sample("camera", 0, b"jpeg", None, 3, 3, 3)
+        with patch.object(r.write_queue, "put_nowait", side_effect=queue.Full):
+            r.enqueue_sample("camera", 0, b"jpeg", None, 4, 4, 4)
+        release.set()
+        r.write_queue.join()
+        self.assertEqual(r.io_stats["source_frame_id_gaps"]["camera0"], 1)
+        self.assertEqual(r.io_stats["accepted"]["camera0"], 2)
+        self.assertEqual(r.io_stats["overflow"]["camera0"], 1)
+        r.mode = "idle"
+
     def test_number_not_reused_after_directory_deleted(self):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(config, "EPISODES_DIR", directory), patch.object(config, "ensure_dirs"):
@@ -58,6 +80,8 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(meta["frames"]["mocap"], 2)
                 self.assertEqual(meta["frames"]["imu"], 1)
                 self.assertEqual(meta["frames"]["camera"]["0"], 2)
+                self.assertEqual(meta["capture_build"], config.CAPTURE_BUILD)
+                self.assertEqual(meta["capture_io"]["accepted"]["camera0"], 1)
                 rows = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
                 self.assertEqual([row["frame"] for row in rows], [1,2])
                 self.assertTrue((root/"calibration/delivery_config.json").is_file())

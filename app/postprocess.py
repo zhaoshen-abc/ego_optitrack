@@ -108,6 +108,8 @@ def _run(root, request):
             job.update(state="completed", stage="quality_only",
                        warnings=["Delivery disabled by configuration"])
         else:
+            from .workload import wait_for_capture_idle
+            wait_for_capture_idle()
             output = root
             cfg.update(unified_directory=True, compact_directory=True, preserve_recording=True, video_format="avi")
             from . import tos_upload

@@ -358,6 +358,9 @@ class CamEncoder(threading.Thread):
             RECORDER.enqueue_sample("camera", self.index, raw, None, fid, ts_us, host)
         elif RECORDER.capturing:
             RECORDER.last_error = "Camera delivered non-MJPEG data; recording frame rejected"
+        with Hub.lock:
+            if not Hub.clients:
+                return
         with self.cond:
             if self.queue:
                 self.queue.popleft()
@@ -371,7 +374,8 @@ class CamEncoder(threading.Thread):
                     while not self.queue:
                         self.cond.wait()
                     raw, fid, ts_us, host = self.queue.popleft()
-                due = host - self.last_preview >= config.CAM_PREVIEW_INTERVAL
+                interval = config.CAM_RECORD_PREVIEW_INTERVAL if RECORDER.capturing else config.CAM_PREVIEW_INTERVAL
+                due = host - self.last_preview >= interval
                 if not due:
                     continue  # 空闲时只编码要广播的那几帧，降低 CPU 占用
                 jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
@@ -399,6 +403,8 @@ class CameraSource(threading.Thread):
         self.hz_counter = [[0, time.time()] for _ in config.CAMERAS]
         self.last_fid = [None] * len(config.CAMERAS)
         self.drops = [0] * len(config.CAMERAS)
+        self.last_hosts = [0.0] * len(config.CAMERAS)
+        self.last_health_update = 0.0
         self.calib = None
         self.imu_seen = False
         self._restart = threading.Event()
@@ -457,27 +463,7 @@ class CameraSource(threading.Thread):
                             raise RuntimeError(cam.errmsg(e))
                         continue
                     now = time.time()
-                    # 逐帧遍历帧集：视频帧按相机索引分发，IMU 帧逐条落盘（批量帧不丢样本）
-                    n = int(cam.frameset_count(fs, C.byref(cam._err())))
-                    for k in range(n):
-                        frame = cam.frameset_at(fs, k, C.byref(cam._err()))
-                        if not frame:
-                            continue
-                        ftype = int(cam.frame_type(frame, C.byref(cam._err())))
-                        i = VIDEO_INDEX.get(ftype)
-                        if i is not None:
-                            self._handle_video(cam, i, frame, encoders, now, parts)
-                        elif config.IMU_ENABLED and ftype in (4, 7):
-                            self._read_imu_frame(cam, frame,
-                                                 "accel" if ftype == 4 else "gyro", now)
-                        cam.del_frame(frame, C.byref(cam._err()))
-                    if n <= 0:
-                        for i, (_sensor, ftype, _name) in enumerate(config.CAMERAS):
-                            frame = cam.get_frame(fs, ftype, C.byref(cam._err()))
-                            if frame:
-                                self._handle_video(cam, i, frame, encoders, now, parts)
-                                cam.del_frame(frame, C.byref(cam._err()))
-                    cam.del_frame(fs, C.byref(cam._err()))
+                    self._consume_frameset(cam, fs, encoders, now, parts)
                     if self.calib is None and len(parts) == len(config.CAMERAS):
                         self.calib = build_calib(cam, parts)
                         self._save_calib(self.calib)
@@ -499,6 +485,33 @@ class CameraSource(threading.Thread):
                     util.log("%.1fs 后重试相机..." % backoff)
                     time.sleep(backoff)
                     backoff = min(backoff * 1.5, 10.0)  # 指数退避，上限 10s
+
+    def _consume_frameset(self, cam, fs, encoders, now, parts):
+        try:
+            n = int(cam.frameset_count(fs, C.byref(cam._err())))
+            for k in range(n):
+                frame = cam.frameset_at(fs, k, C.byref(cam._err()))
+                if not frame:
+                    continue
+                try:
+                    ftype = int(cam.frame_type(frame, C.byref(cam._err())))
+                    i = VIDEO_INDEX.get(ftype)
+                    if i is not None:
+                        self._handle_video(cam, i, frame, encoders, now, parts)
+                    elif config.IMU_ENABLED and ftype in (4, 7):
+                        self._read_imu_frame(cam, frame, "accel" if ftype == 4 else "gyro", now)
+                finally:
+                    cam.del_frame(frame, C.byref(cam._err()))
+            if n <= 0:
+                for i, (_sensor, ftype, _name) in enumerate(config.CAMERAS):
+                    frame = cam.get_frame(fs, ftype, C.byref(cam._err()))
+                    if frame:
+                        try:
+                            self._handle_video(cam, i, frame, encoders, now, parts)
+                        finally:
+                            cam.del_frame(frame, C.byref(cam._err()))
+        finally:
+            cam.del_frame(fs, C.byref(cam._err()))
 
     def _save_calib(self, calib):
         util.write_json(config.CAMERA_CALIB_FILE, calib)
@@ -539,7 +552,14 @@ class CameraSource(threading.Thread):
             util.log("IMU 数据已接入（accel m/s²，gyro rad/s）")
 
     def _count(self, i, fid, now):
-        state.update(last_camera_at=_replace_at(i, now))
+        self.last_hosts[i] = now
+        if now - self.last_health_update >= 0.25:
+            state.update(last_camera_at=list(self.last_hosts))
+            self.last_health_update = now
+        if self.last_fid[i] is not None and fid > self.last_fid[i] + 1:
+            self.drops[i] += fid - self.last_fid[i] - 1
+            DROP_STATS["sdk"][i] = self.drops[i]
+        self.last_fid[i] = fid
         self.hz_counter[i][0] += 1
         elapsed = now - self.hz_counter[i][1]
         if elapsed >= 1.0:
@@ -551,10 +571,6 @@ class CameraSource(threading.Thread):
             # 丢帧诊断：sdk=设备未交付（帧号跳号），encoder=本地编码队列溢出
             state.update(camera_drops={"sdk": list(self.drops),
                                        "encoder": list(DROP_STATS["encoder"])})
-        if self.last_fid[i] is not None and fid > self.last_fid[i] + 1:
-            self.drops[i] += fid - self.last_fid[i] - 1
-            DROP_STATS["sdk"][i] = self.drops[i]
-        self.last_fid[i] = fid
 
 
 def _replace_at(i, now):

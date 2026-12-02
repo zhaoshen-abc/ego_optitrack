@@ -342,3 +342,25 @@ payload atomically with a recoverable raw backup. Upload uses an explicit file
 allowlist and SHA-256 checkpoints. Test acquisition without concurrent exports/uploads when diagnosing
 USB or storage throughput. Deploy and restart the Windows collector to use this
 layout; changing this checkout does not update an already running collector.
+
+## Drop Diagnostics
+
+`source_manifest.json` embeds `recording_metadata.capture_build`, `capture_io`,
+and per-camera `camera_diagnostics`. `capture-diagnostics-v2` indicates the build
+with reduced preview/state-update load and cooperative background-work pausing.
+`capture_io.source_frame_id_gaps` counts jumps observed before the write queue;
+`overflow` counts rejected queued samples. Compare `accepted.cameraN` with the
+camera's `written` count, and inspect `max_queue_wait_ms`, `max_write_ms`, and
+hardware/host gap examples. These measurements do not prove a USB hardware fault.
+Gap examples are capped at 100 events per camera; total event counts are retained.
+
+During capture, preview runs at 4fps and no preview processing occurs without a
+connected viewer. Background conversions yield between cameras; uploads/hash
+scans yield between files/chunks. An already-running native computation or network
+transfer is not preempted, so this is load reduction rather than full isolation.
+For a controlled hardware test, wait for background jobs to finish, close all
+viewer pages, and record 30-60 seconds with normal IMU enabled. If gaps persist,
+compare against a separate diagnostic recording with `EGO_IMU_ENABLED=0` and a
+collector restart. The latter deliberately lacks IMU and is not production data.
+Also compare direct USB 3.x connection versus the current hub/cable. Keep the
+resulting source manifests so SDK delivery gaps can be distinguished from writes.
