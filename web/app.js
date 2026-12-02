@@ -1010,6 +1010,7 @@ function bindUI() {
   $("#btn-new-task").addEventListener("click", () => openTaskForm());
   $("#btn-refresh-data").addEventListener("click", loadEpisodes);
   $("#btn-upload-all").addEventListener("click", uploadAll);
+  $("#btn-pause-upload").addEventListener("click", pauseUploads);
   ["#f-task", "#f-operator", "#f-date", "#f-device", "#f-quality", "#f-review"]
     .forEach((s) => $(s).addEventListener("change", loadEpisodes));
   $("#btn-save-settings").addEventListener("click", saveSettings);
@@ -1256,6 +1257,12 @@ async function loadEpisodes() {
   try {
     const d = await API("/api/episodes?" + q.toString());
     S.sessions = d.episodes || [];
+    if (d.upload_control) {
+      const u = d.upload_control;
+      $("#upload-control-status").textContent = u.paused
+        ? (u.active ? "暂停中：等待当前文件完成" : "上传已暂停") : "上传已开启";
+      $("#btn-pause-upload").disabled = u.paused;
+    }
     renderSessions();
   } catch (e) { toast("数据加载失败：" + e.message, true); }
 }
@@ -1268,7 +1275,7 @@ function renderSessions() {
     invalid: ["无效", "invalid"], redo: ["需重采", "redo"] };
   const ptag = { queued: ["排队中", ""], running: ["进行中…", "warn"],
     completed: ["已完成", "pass"], failed: ["失败", "fail"] };
-  const utag = { queued: ["排队中", ""], running: ["上传中…", "warn"],
+  const utag = { paused: ["已暂停", ""], queued: ["排队中", ""], running: ["上传中…", "warn"],
     completed: ["已上传", "pass"], failed: ["失败", "fail"], disabled: ["未启用", ""] };
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
@@ -1295,7 +1302,7 @@ function renderSessions() {
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
       '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
       ((s.processing_state === "finished" || s.processing_state === "completed" || s.processing_state === "quality_only") && s.upload_state !== "completed" && s.upload_state !== "running" && s.upload_state !== "queued"
-        ? '<button class="btn small primary" onclick="uploadSession(\'' + job + "','" + eid + "')\">上传</button> " : "") +
+        ? '<button class="btn small primary" onclick="uploadSession(\'' + job + "','" + eid + "')\">加入上传队列</button> " : "") +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
   // 有后处理或上传在进行时，每 2 秒自动刷新
@@ -1325,12 +1332,16 @@ async function uploadSession(job, eid) {
 
 async function uploadAll() {
   try {
-    const r = await API("/api/episodes/upload-all", { method: "POST", body: "{}" });
-    const parts = [];
-    if (r.triggered > 0) parts.push("触发 " + r.triggered + " 个");
-    if (r.skipped > 0) parts.push("已跳过 " + r.skipped + " 个");
-    if (r.errors && r.errors.length > 0) parts.push("失败 " + r.errors.length + " 个");
-    toast("批量上传：" + (parts.length ? parts.join("，") : "无待上传项"));
+    await API("/api/uploads/control", { method: "POST", body: JSON.stringify({paused: false}) });
+    toast("上传已开启，未完成的数据已加入队列");
+    loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function pauseUploads() {
+  try {
+    await API("/api/uploads/control", { method: "POST", body: JSON.stringify({paused: true}) });
+    toast("已请求暂停上传，正在传输的文件完成后停止");
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }

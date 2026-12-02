@@ -15,8 +15,31 @@ _LOCK = threading.RLock()
 _FUTURES = {}
 _CANCEL_EVENTS = {}
 _ACTIVE = set()
+_PAUSED = True
 _STATE = "tos_upload.json"
 _CHECKPOINTS = ".tos_checkpoints"
+
+
+class _UploadPaused(Exception):
+    pass
+
+
+def control_status():
+    with _LOCK:
+        return {"paused": _PAUSED, "active": len(_ACTIVE)}
+
+
+def set_paused(paused):
+    global _PAUSED
+    with _LOCK:
+        _PAUSED = bool(paused)
+        return control_status()
+
+
+def _check_pause():
+    with _LOCK:
+        if _PAUSED:
+            raise _UploadPaused()
 
 
 def busy(output):
@@ -71,12 +94,14 @@ def payload_files(directory):
                   and p.relative_to(directory).as_posix() not in (_STATE, "processing.json", "recording_identity.json"))
 
 
-def digest(file):
+def digest(file, respect_pause=True):
     from .workload import wait_for_capture_idle
     result = hashlib.sha256()
     with open(file, "rb") as stream:
         for chunk in iter(lambda: stream.read(1024*1024), b""):
             wait_for_capture_idle()
+            if respect_pause:
+                _check_pause()
             result.update(chunk)
     return result.hexdigest()
 
@@ -113,16 +138,17 @@ def _run(output, saved, cancelled=None):
     cancelled = cancelled or threading.Event()
     from .recorder import RECORDER
     # A worker waiting for capture to finish has not started touching the payload.
-    while RECORDER.recording:
-        if cancelled.wait(0.1):
-            break
-    with _LOCK:
-        if cancelled.is_set() or not Path(output).is_dir():
-            if _CANCEL_EVENTS.get(output) is cancelled:
-                _FUTURES.pop(output, None)
-                _CANCEL_EVENTS.pop(output, None)
-            return
-        _ACTIVE.add(output)
+    while True:
+        with _LOCK:
+            if cancelled.is_set() or not Path(output).is_dir():
+                if _CANCEL_EVENTS.get(output) is cancelled:
+                    _FUTURES.pop(output, None)
+                    _CANCEL_EVENTS.pop(output, None)
+                return
+            if not _PAUSED and not RECORDER.recording:
+                _ACTIVE.add(output)
+                break
+        cancelled.wait(0.1)
     directory = Path(output)
     path = str(control_path(directory, _STATE))
     job = dict(saved, state="running", started_at=util.now_iso())
@@ -131,6 +157,7 @@ def _run(output, saved, cancelled=None):
         util.write_json(path, job)
         # Hash scans belong to the worker, never the queue lock or HTTP caller.
         files = payload_files(directory)
+        _check_pause()
         hashes = {p.relative_to(directory).as_posix(): digest(p) for p in files}
         uploaded = {name for name, value in hashes.items() if job.get("uploaded_hashes", {}).get(name) == value}
         job.update(files_total=len(files), files_done=len(uploaded),
@@ -139,6 +166,7 @@ def _run(output, saved, cancelled=None):
             job.update(state="completed", current_file=None, finished_at=util.now_iso())
             return
         import tos
+        _check_pause()
         if not config.TOS_ACCESS_KEY or not config.TOS_SECRET_KEY:
             raise ValueError("TOS credentials are missing")
         client = tos.TosClientV2(config.TOS_ACCESS_KEY, config.TOS_SECRET_KEY,
@@ -166,6 +194,7 @@ def _run(output, saved, cancelled=None):
         for file in files:
             from .workload import wait_for_capture_idle
             wait_for_capture_idle()
+            _check_pause()
             relative = file.relative_to(directory).as_posix()
             if relative in uploaded:
                 continue
@@ -173,6 +202,7 @@ def _run(output, saved, cancelled=None):
             job.update(current_file=relative)
             util.write_json(path, job)
             for attempt in range(3):
+                _check_pause()
                 try:
                     client.upload_file(bucket=job["bucket"], key=key, file_path=str(file),
                                        task_num=2, enable_checkpoint=True,
@@ -184,12 +214,15 @@ def _run(output, saved, cancelled=None):
                         raise
                     time.sleep(2 ** attempt)
             uploaded.add(relative)
-            if digest(file) != hashes[relative]:
+            # Persist completed transfers even when a pause was requested mid-file.
+            if digest(file, respect_pause=False) != hashes[relative]:
                 raise ValueError("Delivery file changed during upload; retry required")
             job.setdefault("uploaded_hashes", {})[relative] = hashes[relative]
             job.update(uploaded=sorted(uploaded), files_done=len(uploaded))
             util.write_json(path, job)
         job.update(state="completed", current_file=None, finished_at=util.now_iso())
+    except _UploadPaused:
+        job.update(state="paused", current_file=None, error=None)
     except Exception as error:
         message = str(error)
         for secret in (config.TOS_ACCESS_KEY, config.TOS_SECRET_KEY):
@@ -213,7 +246,7 @@ def _run(output, saved, cancelled=None):
 
 def recover():
     """Resume interrupted/failed uploads, including a crash before enqueue."""
-    if not config.TOS_ENABLED:
+    if not config.TOS_ENABLED or control_status()["paused"]:
         return 0
     count = 0
     outputs = list(Path(config.EPISODES_DIR).glob("*/*"))

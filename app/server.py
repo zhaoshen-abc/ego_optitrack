@@ -8,7 +8,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import analysis, config, handeye, hub, episodes, state, tasks, util
+from . import analysis, config, handeye, hub, episodes, state, tasks, tos_upload, util
 from .recorder import RECORDER
 from .rigids import display_only
 from .sensors.camera import CameraSource
@@ -409,7 +409,16 @@ class App(object):
                 "status": query.get("status", ""),
                 "review": query.get("review", ""),
                 "quality": query.get("quality", ""),
-            })}
+            }), "upload_control": tos_upload.control_status()}
+        if path == "/api/uploads/control":
+            if method == "POST":
+                if body.get("paused") is not True and body.get("paused") is not False:
+                    raise ValueError("paused must be a boolean")
+                tos_upload.set_paused(body["paused"])
+                if not body["paused"]:
+                    tos_upload.recover()
+                    episodes.trigger_upload_all()
+            return tos_upload.control_status()
         if path == "/api/episodes/upload-all" and method == "POST":
             return episodes.trigger_upload_all()
         if path.startswith("/api/episodes/"):

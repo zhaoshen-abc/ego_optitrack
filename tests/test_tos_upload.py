@@ -109,6 +109,9 @@ class UploadTests(unittest.TestCase):
             self.client.upload_file.assert_not_called()
 
     def setUp(self):
+        running = patch.object(tos_upload, "_PAUSED", False)
+        running.start()
+        self.addCleanup(running.stop)
         credentials = patch.multiple(config, TOS_ACCESS_KEY="test-access-key",
                                      TOS_SECRET_KEY="test-secret-key")
         credentials.start()
@@ -199,7 +202,7 @@ class UploadTests(unittest.TestCase):
             self.assertFalse((output / "tos_upload.json").exists())
             self.client.upload_file.assert_not_called()
 
-    def test_delivery_completion_dispatches_upload_without_blocking(self):
+    def test_delivery_completion_does_not_start_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "episode"
             util.write_json(str(root / "metadata.json"),
@@ -212,7 +215,36 @@ class UploadTests(unittest.TestCase):
                 postprocess._run(str(root), request)
                 result = postprocess.status(root)
                 self.assertEqual(result["state"], "completed")
-                enqueue.assert_called_once_with(result["output"])
+                enqueue.assert_not_called()
+
+    def test_pause_finishes_current_file_and_resume_skips_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = self.output(directory)
+            self.client.upload_file.side_effect = lambda **kwargs: tos_upload.set_paused(True)
+            tos_upload.enqueue(output)
+            result = tos_upload.wait(output, 5)
+            self.assertEqual(result["state"], "paused")
+            self.assertEqual(result["files_done"], 1)
+            self.assertEqual(tos_upload.control_status()["active"], 0)
+            self.client.upload_file.side_effect = None
+            tos_upload.set_paused(False)
+            tos_upload.enqueue(output)
+            self.assertEqual(tos_upload.wait(output, 5)["state"], "completed")
+            self.assertEqual(self.client.upload_file.call_count, 2)
+
+    def test_paused_queue_does_not_upload_and_can_be_deleted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = self.output(directory)
+            tos_upload.set_paused(True)
+            tos_upload.enqueue(output)
+            future = tos_upload._FUTURES[str(output.resolve())]
+            with tos_upload.deletion_guard(output):
+                import shutil
+                shutil.rmtree(output)
+            if not future.cancelled():
+                future.result(timeout=5)
+            self.client.upload_file.assert_not_called()
+            self.assertFalse(output.exists())
 
     def test_delivery_failure_does_not_upload(self):
         with tempfile.TemporaryDirectory() as directory:
