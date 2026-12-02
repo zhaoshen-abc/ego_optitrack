@@ -8,9 +8,16 @@ import h5py
 import numpy as np
 from app import config, episodes
 from app.avi import MjpegAviWriter
+from app.delivery_replay import replay_query
 
 
 class PublishedReplayTests(unittest.TestCase):
+    def test_microsecond_endpoint_snap_does_not_bridge_gap_or_extrapolate(self):
+        times = np.array([1_000_000_000,1_066_666_667], dtype=np.int64)
+        self.assertEqual(replay_query(times, np.array([1_000_003_000]))[0], times[0])
+        self.assertEqual(replay_query(times, np.array([1_033_333_333]))[0], 1_033_333_333)
+        self.assertEqual(replay_query(times, np.array([999_999_000]))[0], 999_999_000)
+        self.assertEqual(replay_query(times, np.array([1_066_669_667]))[0], 1_066_669_667)
     def test_replay_uses_only_published_files_and_does_not_apply_offset_again(self):
         name = "CAMERA_HEAD_STEREO_FISHEYE_0"
         with tempfile.TemporaryDirectory() as directory:

@@ -5,6 +5,21 @@ import numpy as np
 import h5py
 from .delivery import interpolate, matrixq
 
+# Hardware frame times can differ by a few microseconds at a gap endpoint.
+# Snap only within 0.1ms of an existing sample, never outside its time range.
+SAMPLE_SNAP_NS = 100_000
+
+
+def replay_query(times, target):
+    query = target.copy()
+    if len(times) and times[0] <= target[0] <= times[-1]:
+        index = int(np.searchsorted(times, target[0]))
+        candidates = [i for i in (index-1, index) if 0 <= i < len(times)]
+        nearest = min(candidates, key=lambda i: abs(int(times[i])-int(target[0])))
+        if abs(int(times[nearest])-int(target[0])) <= SAMPLE_SNAP_NS:
+            query[0] = times[nearest]
+    return query
+
 
 def load(root):
     manifest_path = Path(root)/"source_manifest.json"
@@ -38,8 +53,10 @@ def pose(data, t, camera=None):
     target = np.array([data["base"]+round(t*1e9)], dtype=np.int64)
     def sample(group, clock):
         times = a["time_stamp/"+clock]
-        p, valid = interpolate(times, a[group+"/pos"], target, a[group+"/valid"], 50_000_000)
-        q, qvalid = interpolate(times, a[group+"/ori"], target, a.get(group+"/ori_valid", a[group+"/valid"]), 50_000_000, quaternion=True)
+        query = replay_query(times, target)
+        origin = int(times[0])
+        p, valid = interpolate(times-origin, a[group+"/pos"], query-origin, a[group+"/valid"], 50_000_000)
+        q, qvalid = interpolate(times-origin, a[group+"/ori"], query-origin, a.get(group+"/ori_valid", a[group+"/valid"]), 50_000_000, quaternion=True)
         return p[0], q[0], valid[0], qvalid[0]
     hp, hq, hv, hqv = sample("head_state", "head_state")
     rigids = {"0": {"p": (hp*1000).tolist() if hv else None,
