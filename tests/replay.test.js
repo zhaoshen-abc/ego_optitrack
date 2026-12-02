@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("web/app.js", "utf8");
+// A syntax error anywhere in this shared script also disables the live preview.
+new vm.Script(source, { filename: "web/app.js" });
 let now = 1000, sent = [], painted = [], errors = [];
 const elements = {};
 function element(selector) {

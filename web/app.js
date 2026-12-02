@@ -1293,7 +1293,7 @@ function renderSessions() {
       '<td><span class="tag ' + p[1] + '" title="' + esc(s.processing_error || "") + '">' + p[0] + "</span></td>" +
       '<td><span class="tag ' + u[1] + '" title="' + esc(s.upload_error || "") + '">' + u[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
-      '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> ' +
+      '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
       ((s.processing_state === "finished" || s.processing_state === "completed" || s.processing_state === "quality_only") && s.upload_state !== "completed" && s.upload_state !== "running" && s.upload_state !== "queued"
         ? '<button class="btn small primary" onclick="uploadSession(\'' + job + "','" + eid + "')\">上传</button> " : "") +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
