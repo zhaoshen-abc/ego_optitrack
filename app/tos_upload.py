@@ -1,5 +1,6 @@
 """Independent, persistent upload queue for immutable delivery directories."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,8 @@ from .layout import control_path, state_root, compact
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ego-tos-upload")
 _LOCK = threading.RLock()
 _FUTURES = {}
+_CANCEL_EVENTS = {}
+_ACTIVE = set()
 _STATE = "tos_upload.json"
 _CHECKPOINTS = ".tos_checkpoints"
 
@@ -20,6 +23,23 @@ def busy(output):
     with _LOCK:
         future = _FUTURES.get(str(Path(output).resolve()))
         return future is not None and not future.done()
+
+
+@contextmanager
+def deletion_guard(output):
+    """Cancel pending work and exclude upload startup until deletion finishes."""
+    output = str(Path(output).resolve())
+    with _LOCK:
+        if output in _ACTIVE:
+            raise RuntimeError("该 Episode 正在上传，暂不可删除")
+        event = _CANCEL_EVENTS.get(output)
+        if event is not None:
+            event.set()
+        future = _FUTURES.get(output)
+        if future is not None and future.cancel():
+            _FUTURES.pop(output, None)
+            _CANCEL_EVENTS.pop(output, None)
+        yield
 
 
 def status(output):
@@ -72,11 +92,6 @@ def enqueue(output):
         if future is not None and not future.done():
             return status(output)
         saved = status(output)
-        if saved.get("state") == "completed":
-            files = payload_files(output)
-            hashes = {p.relative_to(output).as_posix(): digest(p) for p in files}
-            if hashes == saved.get("uploaded_hashes"):
-                return saved
         if not saved:
             directory = Path(output)
             identity = util.read_json(str(control_path(directory, "metadata.json")), {}) or {}
@@ -86,19 +101,43 @@ def enqueue(output):
                      "prefix": "/".join(filter(None, (config.TOS_PREFIX,
                                                       directory.parent.name, directory.name))),
                      "uploaded": [], "queued_at": util.now_iso()}
-        saved.update(state="queued", error=None)
+        saved.update(state="queued", error=None, current_file=None)
         util.write_json(str(control_path(output, _STATE)), saved)
-        _FUTURES[output] = _POOL.submit(_run, output, saved)
+        cancelled = threading.Event()
+        _CANCEL_EVENTS[output] = cancelled
+        _FUTURES[output] = _POOL.submit(_run, output, saved, cancelled)
         return dict(saved)
 
 
-def _run(output, saved):
+def _run(output, saved, cancelled=None):
+    cancelled = cancelled or threading.Event()
+    from .recorder import RECORDER
+    # A worker waiting for capture to finish has not started touching the payload.
+    while RECORDER.recording:
+        if cancelled.wait(0.1):
+            break
+    with _LOCK:
+        if cancelled.is_set() or not Path(output).is_dir():
+            if _CANCEL_EVENTS.get(output) is cancelled:
+                _FUTURES.pop(output, None)
+                _CANCEL_EVENTS.pop(output, None)
+            return
+        _ACTIVE.add(output)
     directory = Path(output)
     path = str(control_path(directory, _STATE))
     job = dict(saved, state="running", started_at=util.now_iso())
     client = None
     try:
         util.write_json(path, job)
+        # Hash scans belong to the worker, never the queue lock or HTTP caller.
+        files = payload_files(directory)
+        hashes = {p.relative_to(directory).as_posix(): digest(p) for p in files}
+        uploaded = {name for name, value in hashes.items() if job.get("uploaded_hashes", {}).get(name) == value}
+        job.update(files_total=len(files), files_done=len(uploaded),
+                   uri="tos://" + job["bucket"] + "/" + job["prefix"] + "/")
+        if len(uploaded) == len(files):
+            job.update(state="completed", current_file=None, finished_at=util.now_iso())
+            return
         import tos
         if not config.TOS_ACCESS_KEY or not config.TOS_SECRET_KEY:
             raise ValueError("TOS credentials are missing")
@@ -121,11 +160,6 @@ def _run(output, saved):
                     remote = {"session_uuid": remote.get("recording_metadata", {}).get("session_uuid")}
                 if remote != identity:
                     raise ValueError("Cloud episode belongs to a different recording; refusing overwrite")
-        files = payload_files(directory)
-        hashes = {p.relative_to(directory).as_posix(): digest(p) for p in files}
-        uploaded = {name for name, value in hashes.items() if job.get("uploaded_hashes", {}).get(name) == value}
-        job.update(files_total=len(files), files_done=len(uploaded),
-                   uri="tos://" + job["bucket"] + "/" + job["prefix"] + "/")
         util.write_json(path, job)
         checkpoints = (state_root(directory) if compact(directory) else directory) / _CHECKPOINTS
         checkpoints.mkdir(exist_ok=True)
@@ -171,7 +205,10 @@ def _run(output, saved):
             except Exception:
                 pass
         with _LOCK:
-            _FUTURES.pop(output, None)
+            if _CANCEL_EVENTS.get(output) is cancelled:
+                _FUTURES.pop(output, None)
+                _CANCEL_EVENTS.pop(output, None)
+            _ACTIVE.discard(output)
 
 
 def recover():
@@ -199,5 +236,8 @@ def wait(output, timeout=None):
     with _LOCK:
         future = _FUTURES.get(str(Path(output).resolve()))
     if future:
-        future.result(timeout=timeout)
+        try:
+            future.result(timeout=timeout)
+        except CancelledError:
+            pass
     return status(output)

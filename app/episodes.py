@@ -375,27 +375,25 @@ def delete_episode(job, eid):
     if not exists(job, eid):
         raise KeyError("Episode 不存在: %s/%s" % (job, eid))
     from .recorder import RECORDER
-    from .postprocess import busy, session_guard
+    from .postprocess import cancel_pending, session_guard
     with session_guard():
         root = _episode_root(job, eid)
-        if busy(root):
-            raise RuntimeError("该 Episode 正在后台处理，暂不可删除")
+        cancel_pending(root)
         from . import tos_upload
-        if tos_upload.busy(root):
-            raise RuntimeError("该 Episode 正在上传，暂不可删除")
         if RECORDER.recording and RECORDER.eid == eid and RECORDER.job == job:
             raise RuntimeError("该 Episode 正在录制，无法删除")
-        cache_key = (job, eid)
-        with CACHE_LOCK:
-            entry = CACHE.pop(cache_key, None)
-        if entry:
-            for c in entry["cams"]:
-                try:
-                    c["fh"].close()
-                except Exception:
-                    pass
-        shutil.rmtree(root)
-        shutil.rmtree(state_root(root), ignore_errors=True)
+        with tos_upload.deletion_guard(root):
+            cache_key = (job, eid)
+            with CACHE_LOCK:
+                entry = CACHE.pop(cache_key, None)
+            if entry:
+                for c in entry["cams"]:
+                    try:
+                        c["fh"].close()
+                    except Exception:
+                        pass
+            shutil.rmtree(root)
+            shutil.rmtree(state_root(root), ignore_errors=True)
     util.log("删除 Episode", job, eid)
     return {"episode_id": eid, "job_name": job}
 

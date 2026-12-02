@@ -6,11 +6,36 @@ import unittest
 from unittest.mock import patch
 
 from app import config, postprocess
+from app import episodes, util
+from concurrent.futures import ThreadPoolExecutor
 from app.layout import control_path
 from test_delivery import fixture
 
 
 class JobTests(unittest.TestCase):
+    def test_queued_conversion_can_be_deleted(self):
+        ready, release = threading.Event(), threading.Event()
+        def block():
+            ready.set()
+            release.wait(5)
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as pool:
+            root = Path(directory)/"task"/"episode_000001_20261202T120000_device"
+            util.write_json(str(root/"metadata.json"), {"data_status": "recorded"})
+            blocker = pool.submit(block)
+            self.assertTrue(ready.wait(5))
+            try:
+                with patch.object(config, "EPISODES_DIR", directory), patch.object(config, "ensure_dirs"), \
+                        patch.object(postprocess, "_POOL", pool), patch("app.postprocess._run") as run:
+                    postprocess.enqueue(root)
+                    queued = postprocess._FUTURES[str(root.resolve())]
+                    episodes.delete_episode("task", root.name)
+                    self.assertTrue(queued.cancelled())
+                    self.assertFalse(root.exists())
+                    run.assert_not_called()
+            finally:
+                release.set()
+                blocker.result(timeout=5)
+
     def setUp(self):
         disabled = patch.object(config, "TOS_ENABLED", False)
         disabled.start()

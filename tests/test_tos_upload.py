@@ -6,9 +6,63 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from app import config, postprocess, tos_upload, util
+from app import episodes
+from app.layout import state_root
 
 
 class UploadTests(unittest.TestCase):
+    def test_delete_cancels_queued_upload_and_does_not_resurrect_directory(self):
+        ready, release = threading.Event(), threading.Event()
+        def upload(**kwargs):
+            ready.set()
+            release.wait(5)
+        self.client.upload_file.side_effect = upload
+        with tempfile.TemporaryDirectory() as directory:
+            first = self.output(directory)
+            root = Path(directory)/"episodes"/"task"/"episode_000002_20261202T120000_device"
+            util.write_json(str(root/"metadata.json"), {"data_status": "recorded"})
+            util.write_json(str(root/"processing_report.json"), {})
+            with patch.object(config, "EPISODES_DIR", str(root.parent.parent)), patch.object(config, "ensure_dirs"):
+                try:
+                    tos_upload.enqueue(first)
+                    self.assertTrue(ready.wait(5))
+                    tos_upload.enqueue(root)
+                    queued = tos_upload._FUTURES[str(root.resolve())]
+                    self.assertEqual(tos_upload.status(root)["state"], "queued")
+                    with self.assertRaisesRegex(RuntimeError, "正在上传"):
+                        with tos_upload.deletion_guard(first):
+                            self.fail("active upload must be protected")
+                    episodes.delete_episode("task", root.name)
+                    self.assertTrue(queued.cancelled())
+                    self.assertFalse(root.exists())
+                    self.assertFalse(state_root(root).exists())
+                finally:
+                    release.set()
+                    tos_upload.wait(first, 5)
+                self.assertFalse(root.exists())
+                self.assertEqual(self.client.upload_file.call_count, 2)
+
+    def test_worker_waiting_for_capture_is_queued_and_can_be_deleted(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import PropertyMock
+        from app.recorder import Recorder
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as pool:
+            root = Path(directory)/"episodes"/"task"/"episode_000003"
+            util.write_json(str(root/"metadata.json"), {"data_status": "recorded"})
+            util.write_json(str(root/"processing_report.json"), {})
+            with patch.object(config, "EPISODES_DIR", str(root.parent.parent)), patch.object(config, "ensure_dirs"), \
+                    patch.object(tos_upload, "_POOL", pool), \
+                    patch.object(Recorder, "recording", new_callable=PropertyMock, return_value=True):
+                tos_upload.enqueue(root)
+                future = tos_upload._FUTURES[str(root.resolve())]
+                self.assertEqual(tos_upload.status(root)["state"], "queued")
+                episodes.delete_episode("task", root.name)
+                if not future.cancelled():
+                    future.result(timeout=5)
+                self.assertFalse(root.exists())
+                self.assertFalse(state_root(root).exists())
+                self.client.upload_file.assert_not_called()
+
     def test_compact_upload_exact_payload_and_changed_file_is_reuploaded(self):
         from app.delivery import convert_session
         from test_delivery import fixture
@@ -90,6 +144,7 @@ class UploadTests(unittest.TestCase):
             self.assertTrue(all(call.kwargs["enable_checkpoint"]
                                 for call in self.client.upload_file.call_args_list))
             tos_upload.enqueue(output)
+            tos_upload.wait(output, 5)
             self.assertEqual(self.client.upload_file.call_count, 2)
 
     def test_failure_isolated_redacted_and_retry_skips_completed_file(self):

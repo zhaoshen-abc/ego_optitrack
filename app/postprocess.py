@@ -37,6 +37,15 @@ def busy(root):
         return future is not None and not future.done()
 
 
+def cancel_pending(root):
+    """Called under session_guard before deleting a queued conversion."""
+    root = str(Path(root).resolve())
+    with _LOCK:
+        future = _FUTURES.get(root)
+        if future is not None and not future.done() and not future.cancel():
+            raise RuntimeError("该 Episode 正在后台处理，暂不可删除")
+
+
 def enqueue(root, patch=None):
     root = str(Path(root).resolve())
     with _LOCK:

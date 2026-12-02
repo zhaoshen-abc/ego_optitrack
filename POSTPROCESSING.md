@@ -343,6 +343,15 @@ allowlist and SHA-256 checkpoints. Test acquisition without concurrent exports/u
 USB or storage throughput. Deploy and restart the Windows collector to use this
 layout; changing this checkout does not update an already running collector.
 
+Queued upload jobs can be deleted from the data page. Deletion atomically cancels
+the queued Future (or signals a worker waiting for capture to finish) before
+removing the payload and local state. Upload startup takes the same lock, so a
+cancelled task cannot recreate deleted directories. Only an active upload job
+(including payload validation/hash reads) blocks deletion for upload safety.
+An actively recording/converting episode is still protected; conversions waiting
+in the executor queue are cancellable. Completed/failed uploads do not block deletion.
+Deleting a local episode does not delete already-uploaded cloud objects.
+
 ## Drop Diagnostics
 
 `source_manifest.json` embeds `recording_metadata.capture_build`, `capture_io`,
