@@ -1378,6 +1378,7 @@ async function openSession(job, eid) {
     '<div class="replay-bar"><button class="btn small" id="rp-play">播放</button>' +
     '<input id="rp-range" type="range" min="0" max="1000" value="0">' +
     '<span class="replay-time" id="rp-time">00:00 / ' + fmtT(meta.duration) + "</span>" +
+    '<span class="replay-status" id="rp-status" role="status"></span>' +
     '<select id="rp-speed" style="padding:4px 6px"><option value="0.5">0.5×</option>' +
     '<option value="1" selected>1×</option><option value="2">2×</option></select></div>' +
     '<div class="tip" id="rp-tip">拖动进度条或点击播放开始回放</div>' +
@@ -1449,6 +1450,7 @@ function initReplay(job, eid, timeline, meta) {
     pending: null, pendingAt: 0, lastDragSeek: 0, lastFrameAt: 0, inflight: 0,
     pendingAck: false, forceSeek: false, generation: 0, buffering: false,
     pendingTarget: 0, pendingCameras: new Set(), availableThrough: 0,
+    scrubbing: false, bufferingAt: null,
     cameraIds: (timeline.cameras || []).filter((c) => c.frames > 0).map((c) => Number(c.camera)),
   };
   S.replay = rp;
@@ -1476,9 +1478,14 @@ function initReplay(job, eid, timeline, meta) {
   RP.yaw = 0.72; RP.pitch = 0.26; RP.zoom = 1;
   bindReplayMocapUI();
   $("#rp-play").addEventListener("click", () => toggleReplay());
+  $("#rp-range").addEventListener("pointerdown", (event) => {
+    rp.scrubbing = true;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  });
   $("#rp-range").addEventListener("input", (e) => {
     const cur = S.replay;
     if (!cur) return;
+    cur.scrubbing = true;
     cur.t = (Number(e.target.value) / 1000) * cur.duration;
     updateRange();
     // 拖动过程中节流取帧，避免每个像素都发一次 seek 造成解码积压
@@ -1487,7 +1494,10 @@ function initReplay(job, eid, timeline, meta) {
     cur.lastDragSeek = now;
     seekNow(true);
   });
-  $("#rp-range").addEventListener("change", () => seekNow(true));
+  $("#rp-range").addEventListener("change", finishReplayScrub);
+  $("#rp-range").addEventListener("pointerup", () => { if (rp.scrubbing) finishReplayScrub(); });
+  $("#rp-range").addEventListener("pointercancel", finishReplayScrub);
+  $("#rp-range").addEventListener("lostpointercapture", () => { if (rp.scrubbing) finishReplayScrub(); });
   $("#rp-speed").addEventListener("change", (e) => { rp.speed = Number(e.target.value) || 1; });
   seekNow(true);
   rp.raf = requestAnimationFrame(replayLoop);
@@ -1606,6 +1616,27 @@ function toggleReplay() {
   rp.playing = !rp.playing;
   $("#rp-play").textContent = rp.playing ? "暂停" : "播放";
   if (rp.t >= rp.duration - 0.01) { rp.t = 0; seekNow(true); }
+  renderReplayStatus(performance.now());
+}
+
+function finishReplayScrub() {
+  const rp = S.replay;
+  if (!rp) return;
+  rp.scrubbing = false;
+  rp.lastPaint = performance.now();
+  seekNow(true);
+}
+
+function renderReplayStatus(now) {
+  const rp = S.replay;
+  if (!rp) return;
+  const waiting = rp.playing && rp.buffering && !rp.scrubbing;
+  if (waiting && rp.bufferingAt == null) rp.bufferingAt = now;
+  if (!waiting) rp.bufferingAt = null;
+  // Normal short frame-fetch intervals must not make the controls blink.
+  const label = waiting && now - rp.bufferingAt >= 300 ? "缓冲中" : "";
+  const element = $("#rp-status");
+  if (element && element.textContent !== label) element.textContent = label;
 }
 
 function pruneReplayCaches(rp, winSec) {
@@ -1672,9 +1703,11 @@ function updateRange() {
   if (!rp) return;
   const pct = rp.duration > 0 ? (rp.t / rp.duration) * 1000 : 0;
   const range = $("#rp-range");
-  if (range) range.value = Math.round(pct);
+  const value = String(Math.round(pct));
+  if (range && !rp.scrubbing && range.value !== value) range.value = value;
   const tEl = $("#rp-time");
-  if (tEl) tEl.textContent = fmtT(rp.t) + " / " + fmtT(rp.duration);
+  const label = fmtT(rp.t) + " / " + fmtT(rp.duration);
+  if (tEl && tEl.textContent !== label) tEl.textContent = label;
 }
 
 function replayLoop(now) {
@@ -1694,7 +1727,7 @@ function replayLoop(now) {
     }
     if (rp.pending && now - rp.pendingAt > 5000) replayError("回放取帧超时，请检查服务连接后重试");
     if (rp.forceSeek) seekNow(false);
-    if (rp.playing) {
+    if (rp.playing && !rp.scrubbing) {
       const target = Math.min(rp.duration, rp.t + dt * rp.speed);
       rp.buffering = target > rp.availableThrough;
       rp.t = Math.max(rp.t, Math.min(target, rp.availableThrough));
@@ -1705,9 +1738,8 @@ function replayLoop(now) {
         if (btn) btn.textContent = "播放";
       }
       seekNow(false);
-      const button = $("#rp-play");
-      if (button && rp.playing) button.textContent = rp.buffering ? "缓冲中 · 暂停" : "暂停";
     }
+    renderReplayStatus(now);
     paintReplay();
     pruneReplayCaches(rp);
   } catch (e) {

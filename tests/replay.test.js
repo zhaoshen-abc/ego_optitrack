@@ -4,10 +4,24 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync("web/app.js", "utf8");
 let now = 1000, sent = [], painted = [], errors = [];
+const elements = {};
+function element(selector) {
+  if (!elements[selector]) {
+    let text = "", value = "0";
+    elements[selector] = {
+      textWrites: 0, valueWrites: 0,
+      get textContent() { return text; },
+      set textContent(next) { text = next; this.textWrites++; },
+      get value() { return value; },
+      set value(next) { value = String(next); this.valueWrites++; },
+    };
+  }
+  return elements[selector];
+}
 const ctx = {
   S: { replay: null }, RP: { trails: {} }, OV: { repOn: false },
   performance: { now: () => now }, requestAnimationFrame: () => 1,
-  $: () => ({ value: 0, textContent: "" }), fmtT: String,
+  $: element, fmtT: (time) => String(Math.floor(time)),
   toast: (message) => errors.push(message), console,
   sendWS: (command, data) => { sent.push(data); return "r" + sent.length; },
   paintReplayMocap: () => {},
@@ -15,9 +29,10 @@ const ctx = {
   createImageBitmap: async () => ({ close() {} }),
 };
 vm.createContext(ctx);
-vm.runInContext(source.slice(source.indexOf("function pruneReplayCaches("), source.indexOf("async function reviewSession(")), ctx);
+vm.runInContext(source.slice(source.indexOf("function toggleReplay("), source.indexOf("async function reviewSession(")), ctx);
 function reset() {
   sent = []; errors = []; painted = [];
+  for (const key of Object.keys(elements)) delete elements[key];
   ctx.S.replay = { job: "task", eid: "episode_1", cameraIds: [0], duration: 10, t: 0,
     playing: true, speed: 1, caches: [[],[],[],[]], cells: [{cv: {width:480,height:300},
       ctx: {drawImage: (...args) => painted.push(args)}, key:""}],
@@ -32,6 +47,7 @@ async function run() {
   for (let i=0; i<50; i++) { now += 20; ctx.replayLoop(now); }
   assert.equal(sent.length, 1, "No new seeks while one response is pending");
   assert.equal(rp.t, 0, "Progress must not advance without decoded pictures");
+  assert.equal(element("#rp-play").textWrites, 0, "Buffering must not rewrite the play/pause button");
   rp.inflight = 1;
   ctx.replayReply({request_id:rp.pending, ok:true});
   now += 20; ctx.replayLoop(now);
@@ -61,6 +77,29 @@ async function run() {
   ctx.S.replay = null;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(rp.caches[0].length,0,"Closing replay during decode must discard the result");
+
+  rp = reset();
+  for (let i=0; i<100; i++) ctx.updateRange();
+  assert.equal(element("#rp-range").valueWrites,0,"Identical slider values must not be rewritten each frame");
+  assert.equal(element("#rp-time").textWrites,1,"Identical time text must only be written once");
+  for (let i=0; i<10; i++) {
+    rp.buffering=true; ctx.renderReplayStatus(now);
+    now+=100; ctx.renderReplayStatus(now);
+    rp.buffering=false; ctx.renderReplayStatus(now);
+  }
+  assert.equal(element("#rp-status").textContent,"","Short fetch intervals must not blink a buffering label");
+  assert.equal(element("#rp-play").textWrites,0);
+  rp.buffering=true; ctx.renderReplayStatus(now);
+  now+=350; ctx.renderReplayStatus(now);
+  assert.equal(element("#rp-status").textContent,"缓冲中");
+  rp.t=4; rp.scrubbing=true; rp.availableThrough=10;
+  const writes=element("#rp-range").valueWrites;
+  now+=100; ctx.replayLoop(now);
+  assert.equal(rp.t,4,"Playback must not overwrite the dragged position");
+  assert.equal(element("#rp-range").valueWrites,writes);
+  ctx.finishReplayScrub();
+  assert.equal(rp.scrubbing,false);
+  assert.equal(rp.playing,true,"Dragging must not toggle play/pause state");
   console.log("Replay transport, buffering, seek, first-frame and stale-decode checks passed");
 }
 run().catch((error) => { console.error(error); process.exitCode = 1; });
