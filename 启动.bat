@@ -14,7 +14,7 @@ echo [WARN] Force restart will stop the old service and recording.
 echo ============================================================
 
 rem Stop the old service, then wait for the port to be released.
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { $ids=@(Get-CimInstance Win32_Process -Filter 'Name=''python.exe''' | Where-Object { $_.CommandLine -like '*app.server*' } | Select-Object -ExpandProperty ProcessId); $ids+=@(Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess); foreach ($procId in ($ids | Where-Object { $_ -gt 0 } | Sort-Object -Unique)) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }; for ($i=0; $i -lt 10; $i++) { if (-not (Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue)) { exit 0 }; Start-Sleep -Seconds 1 }; throw 'Port 8899 is still in use.' } catch { Write-Output $_; exit 1 }" >>"%BOOT%" 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0stop_previous_service.ps1" -Root "%CD%" >>"%BOOT%" 2>&1
 if errorlevel 1 goto failed
 
 rem Read UTF-8 paths in PowerShell, not with SET /P.
@@ -29,7 +29,7 @@ set /a ATTEMPT=0
 
 :wait_ready
 set /a ATTEMPT+=1
-powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'http://127.0.0.1:8899/' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop | Out-Null; exit 0 } catch { exit 1 }" >nul 2>&1
+powershell -NoProfile -Command "try { $control=Invoke-RestMethod -Uri 'http://127.0.0.1:8899/api/uploads/control' -TimeoutSec 2 -ErrorAction Stop; if ($control.paused -isnot [bool]) { exit 1 }; exit 0 } catch { exit 1 }" >nul 2>&1
 if not errorlevel 1 goto ready
 echo Waiting... %ATTEMPT% / 30
 if %ATTEMPT% geq 30 goto timed_out
