@@ -7,6 +7,7 @@ import os
 import shutil
 import threading
 import re
+import struct
 from .layout import control_path, state_root
 
 from . import config, handeye, util
@@ -186,6 +187,36 @@ def timeline(job, eid):
 
 
 # --------------------------------------------------------------------- 回放取帧
+def _video_index(path):
+    """Index the published AVI itself; raw/preview sidecars may describe other bytes."""
+    entries = []
+    with open(path, "rb") as video:
+        total = os.fstat(video.fileno()).st_size
+        header = video.read(12)
+        if header[:4] != b"RIFF" or header[8:] != b"AVI ":
+            raise ValueError("Invalid replay AVI: " + str(path))
+        while video.tell() + 8 <= total:
+            tag, size = struct.unpack("<4sI", video.read(8))
+            start = video.tell()
+            end = start + size
+            if end > total:
+                raise ValueError("Truncated replay AVI")
+            if tag == b"LIST" and video.read(4) == b"movi":
+                while video.tell() + 8 <= end:
+                    chunk, length = struct.unpack("<4sI", video.read(8))
+                    offset = video.tell()
+                    if offset + length > end:
+                        raise ValueError("Truncated replay frame")
+                    if chunk.endswith(b"dc"):
+                        entries.append((offset, length))
+                    video.seek(offset + length + (length & 1))
+                break
+            video.seek(end + (size & 1))
+    if not entries:
+        raise ValueError("Replay AVI has no MJPEG frames")
+    return entries
+
+
 def _episode_cache(job, eid):
     cache_key = (job, eid)
     with CACHE_LOCK:
@@ -198,23 +229,31 @@ def _episode_cache(job, eid):
         cams = []
         for cam in ts.get("cameras") or []:
             i = cam.get("camera")
-            base = "cam%d" % i
-            if os.path.isfile(os.path.join(root, "rgb", base + ".preview.idx.json")):
-                base += ".preview"
-            idx = util.read_json(str(control_path(root, "rgb/" + base + ".idx.json")), None)
-            if not idx:
-                continue
+            video = os.path.join(root, "rgb", cam.get("video") or "cam%d.avi" % i)
             frames = cam.get("timestamps") or []
-            n = min(len(frames), len(idx.get("entries") or []))
+            if not frames:
+                continue
+            indices = _video_index(video)
+            if len(indices) != len(frames):
+                raise ValueError("Replay frame/timestamp count mismatch for camera %s" % i)
+            n = len(frames)
             cams.append({
                 "camera": i,
                 "stream_name": cam.get("stream_name"),
-                "fh": open(os.path.join(root, "rgb", cam.get("video") or base + ".avi"), "rb"),
-                "data_offset": idx["data_offset"],
-                "entries": idx["entries"],
+                "video": video,
+                "lock": threading.Lock(),
+                "entries": indices,
                 "times": [frames[k]["t"] for k in range(n)],
                 "frame_ids": [frames[k].get("frame") for k in range(n)],
             })
+        try:
+            for camera in cams:
+                camera["fh"] = open(camera["video"], "rb")
+        except OSError:
+            for camera in cams:
+                if "fh" in camera:
+                    camera["fh"].close()
+            raise
         entry = {"root": root, "cams": cams}
         if len(CACHE) >= CACHE_MAX:
             old = next(iter(CACHE))
@@ -257,18 +296,23 @@ def _mocap_frame(entry, t):
     k = _nearest(info["times"], t)
     if k is None:
         root = entry["root"]
+        def pose_data(relative):
+            cache = entry.setdefault("pose_data", {})
+            if relative not in cache:
+                data = util.read_json(str(control_path(root, relative)), {}) or {}
+                frames = data.get("frames") or []
+                cache[relative] = (data, frames, [frame["t"] for frame in frames])
+            return cache[relative]
         rigids, hands = {}, []
         for relative in ("head_pose/head_pose.json", "hand_gt/left_hand_pose.json", "hand_gt/right_hand_pose.json"):
-            data = util.read_json(str(control_path(root, relative)), {}) or {}
-            frames = data.get("frames") or []
-            index = _nearest([frame["t"] for frame in frames], t)
+            data, frames, times = pose_data(relative)
+            index = _nearest(times, t)
             if index is not None and data.get("rigid_id") is not None:
                 frame = frames[index]
                 rigids[str(data["rigid_id"])] = {"p": frame.get("position"), "q": frame.get("quaternion"), "track": frame.get("valid", False)}
         for side in ("left", "right"):
-            data = util.read_json(str(control_path(root, "hand_gt/"+side+"_hand_joints.json")), {}) or {}
-            frames = data.get("frames") or []
-            index = _nearest([frame["t"] for frame in frames], t)
+            data, frames, times = pose_data("hand_gt/"+side+"_hand_joints.json")
+            index = _nearest(times, t)
             if index is not None:
                 frame = frames[index]
                 hands.append({"name": side+"Hand", "track": frame.get("valid", False), "bones": frame.get("joints") or []})
@@ -298,16 +342,35 @@ def frame_message(job, eid, t, request_id=None):
     entry = _episode_cache(job, eid)
     if not entry:
         return None
+    if not entry["cams"]:
+        raise ValueError("Episode has no playable camera frames")
     for cam in entry["cams"]:
         k = _nearest(cam["times"], t)
         if k is None:
             continue
         off, size = cam["entries"][k]
-        try:
-            cam["fh"].seek(entry and cam["data_offset"] + off + 8)
-            jpg = cam["fh"].read(size)
-        except Exception:
-            continue
+        with cam["lock"]:
+            if cam.get("last_index") == k:
+                jpg = cam["last_jpeg"]
+            else:
+                cam["fh"].seek(off)
+                jpg = cam["fh"].read(size)
+                if len(jpg) != size or not jpg.startswith(b"\xff\xd8"):
+                    raise ValueError("Invalid replay JPEG for camera %s frame %s" % (cam["camera"], k))
+                # Bound replay bandwidth without modifying the recorded video.
+                import cv2
+                import numpy as np
+                image = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+                if image is None:
+                    raise ValueError("Replay JPEG decode failed")
+                height, width = image.shape[:2]
+                if width > 640:
+                    image = cv2.resize(image, (640, max(1, round(height * 640 / width))))
+                    success, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if not success:
+                        raise ValueError("Replay JPEG encode failed")
+                    jpg = encoded.tobytes()
+                cam["last_index"], cam["last_jpeg"] = k, jpg
         yield {
             "type": "replay.camera",
             "episode_id": eid,

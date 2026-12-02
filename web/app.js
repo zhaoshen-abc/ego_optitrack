@@ -100,6 +100,7 @@ function connectWS() {
     else if (m.type === "mocap.pose") onPose(m);
     else if (m.type === "replay.camera") replayFeed(m);
     else if (m.type === "replay.pose") onReplayPose(m);
+    else if (m.type === "reply") replayReply(m);
   };
   ws.onclose = () => setTimeout(connectWS, 2000);
 }
@@ -1302,8 +1303,7 @@ const RP = { rigids: {}, hands: [], trails: {}, yaw: 0.72, pitch: 0.26, zoom: 1,
 
 function onReplayPose(m) {
   const rp = S.replay;
-  if (!rp || m.episode_id !== rp.eid) return;
-  if (m.request_id && m.request_id === rp.pending) rp.pending = null;
+  if (!rp || m.episode_id !== rp.eid || m.job_name !== rp.job || m.request_id !== rp.pending || rp.forceSeek) return;
   if (OV.repOn) {
     const g = replayOverlayGroup(m.request_id);
     g.pose = { t: Number(m.t) || 0, rigids: m.rigids || {}, hands: m.hands || [] };
@@ -1447,6 +1447,9 @@ function initReplay(job, eid, timeline, meta) {
     t: 0, playing: false, speed: 1, caches: [[], [], [], []], cells: [],
     next: null, lastSeek: 0, seq: 0, raf: 0, lastPaint: 0,
     pending: null, pendingAt: 0, lastDragSeek: 0, lastFrameAt: 0, inflight: 0,
+    pendingAck: false, forceSeek: false, generation: 0, buffering: false,
+    pendingTarget: 0, pendingCameras: new Set(), availableThrough: 0,
+    cameraIds: (timeline.cameras || []).filter((c) => c.frames > 0).map((c) => Number(c.camera)),
   };
   S.replay = rp;
   rp.cells = $$("#modal-root canvas[data-rc]").map((cv, i) => {
@@ -1621,19 +1624,47 @@ function seekNow(force) {
   const rp = S.replay;
   if (!rp) return;
   const now = performance.now();
-  if (!force && now - rp.lastSeek < 33) return;
-  /* 单飞：上一帧数据未返回前不再堆积新的 seek，避免拖拽后队列越积越多导致画面停住 */
-  if (!force && rp.pending && now - rp.pendingAt < 250) return;
-  rp.lastSeek = now;
   if (force) {
+    rp.generation += 1;
+    rp.forceSeek = true;
     RP.trails = {};  // 跳转后轨迹从当前位置重新累积
-    rp.next = null;  // 预取游标归零，避免播完/拖回后预取失效
-    pruneReplayCaches(rp);  // 丢弃离目标时间过远的旧帧，减轻解码压力
+    for (const cache of rp.caches) {
+      cache.forEach((item) => item.bmp.close());
+      cache.length = 0;
+    }
   }
+  // One request AND its JPEG decodes at a time. Dragging replaces the queued target.
+  if (rp.pending || rp.inflight || (!rp.forceSeek && now - rp.lastSeek < 80)) return;
+  rp.lastSeek = now;
+  const target = rp.forceSeek || !rp.playing ? rp.t : Math.min(rp.duration, rp.t + 0.08 * rp.speed);
+  rp.forceSeek = false;
+  rp.pendingAck = false;
+  rp.pendingTarget = target;
+  rp.pendingCameras = new Set();
   rp.seq += 1;
-  rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: rp.t });
+  rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: target });
+  if (!rp.pending) replayError("回放连接已断开，请等待服务重新连接后重试");
   rp.pendingAt = now;
   updateRange();
+}
+
+function replayReply(m) {
+  const rp = S.replay;
+  if (!rp || m.request_id !== rp.pending) return;
+  rp.pendingAck = true;
+  if (!m.ok) replayError(m.error || "回放取帧失败");
+}
+
+function replayError(message) {
+  const rp = S.replay;
+  if (!rp) return;
+  rp.playing = false;
+  rp.forceSeek = false;
+  rp.pending = null;
+  rp.generation += 1;
+  const button = $("#rp-play");
+  if (button) button.textContent = "重试播放";
+  toast(message, true);
 }
 
 function updateRange() {
@@ -1652,14 +1683,21 @@ function replayLoop(now) {
   try {
     const dt = Math.min(0.2, (now - rp.lastPaint) / 1000);
     rp.lastPaint = now;
-    /* 兜底：播放中长时间没有新画面时清掉挂起状态并强制重新取帧 */
-    if (rp.playing && now - (rp.lastFrameAt || 0) > 800 && now - rp.lastSeek > 300) {
+    if (rp.pending && rp.pendingAck && !rp.inflight) {
+      const cameras = rp.cameraIds.length ? rp.cameraIds : [0];
+      if (!rp.forceSeek && cameras.some((i) => !rp.pendingCameras.has(i))) {
+        replayError("回放未返回完整相机画面，请检查视频文件和时间索引");
+      } else if (!rp.forceSeek) {
+        rp.availableThrough = rp.pendingTarget;
+      }
       rp.pending = null;
-      rp.pendingAt = 0;
-      rp.lastSeek = 0;
     }
+    if (rp.pending && now - rp.pendingAt > 5000) replayError("回放取帧超时，请检查服务连接后重试");
+    if (rp.forceSeek) seekNow(false);
     if (rp.playing) {
-      rp.t += dt * rp.speed;
+      const target = Math.min(rp.duration, rp.t + dt * rp.speed);
+      rp.buffering = target > rp.availableThrough;
+      rp.t = Math.max(rp.t, Math.min(target, rp.availableThrough));
       if (rp.t >= rp.duration) {
         rp.t = rp.duration;
         rp.playing = false;
@@ -1667,9 +1705,11 @@ function replayLoop(now) {
         if (btn) btn.textContent = "播放";
       }
       seekNow(false);
+      const button = $("#rp-play");
+      if (button && rp.playing) button.textContent = rp.buffering ? "缓冲中 · 暂停" : "暂停";
     }
     paintReplay();
-    prefetchReplay();
+    pruneReplayCaches(rp);
   } catch (e) {
     console.error("回放循环异常", e);  // 单帧异常不打断播放
   }
@@ -1686,6 +1726,8 @@ function paintReplay() {
     for (let j = cache.length - 1; j >= 0; j--) {
       if (cache[j].t <= rp.t + 0.006) { best = cache[j]; break; }
     }
+    // Initial camera frames can be slightly later than t=0; display the nearest supported frame.
+    if (!best) best = cache[0];
     if (!best || cell.key === best.key) continue;
     try {
       cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
@@ -1697,48 +1739,27 @@ function paintReplay() {
   updateRange();
 }
 
-function prefetchReplay() {
-  const rp = S.replay;
-  if (!rp || !rp.playing) return;
-  const now = performance.now();
-  if (now - rp.lastSeek < 90) return;
-  // 游标落后或过度超前（播完、拖回、重播）时重新对齐到当前时间，保证预取始终有效
-  if (rp.next === null || rp.next < rp.t - 0.05 || rp.next > rp.t + 0.6) rp.next = rp.t;
-  if (rp.next >= rp.t + 0.4) return;
-  if (rp.duration && rp.next > rp.duration - 0.05) return;
-  rp.lastSeek = now;
-  for (let k = 1; k <= 3; k++) {
-    const ft = rp.next + k * 0.033;
-    if (rp.duration && ft > rp.duration) break;
-    S.seq += 1;
-    S.ws && S.ws.readyState === 1 && S.ws.send(JSON.stringify({
-      type: "command", command: "replay.seek", request_id: "__pf" + (S.seq),
-      episode_id: rp.eid, job_name: rp.job, time_s: ft,
-    }));
-  }
-  rp.next += 0.099;
-}
-
 function replayFeed(m) {
   const rp = S.replay;
-  if (!rp || m.episode_id !== rp.eid) return;
+  if (!rp || m.episode_id !== rp.eid || m.job_name !== rp.job || m.request_id !== rp.pending || rp.forceSeek) return;
   const i = m.camera | 0;
   if (i < 0 || i > 3) return;
   const t = Number(m.t);
   if (!isFinite(t)) return;
-  /* 拖拽/卡顿后服务端仍在回传旧时间的帧：直接丢弃，避免解码积压 */
-  if (rp.t > 0.2 && Math.abs(t - rp.t) > 1.5) return;
-  if (rp.inflight > 12) return;  // 解码过载时丢弃当前帧
+  const key = i + "|" + m.frame_id + "|" + t;
+  if (rp.caches[i].some((item) => item.key === key)) { rp.pendingCameras.add(i); return; }
   if (OV.repOn) {
     const g = replayOverlayGroup(m.request_id);
     g.cams[i] = t;
     if (g.pose) drawReplayOverlay(m.request_id, i);
   }
   rp.inflight += 1;
+  const generation = rp.generation;
   fetch(m.image).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((bmp) => {
     rp.inflight -= 1;
+    if (S.replay !== rp || rp.generation !== generation) { bmp.close(); return; }
+    rp.pendingCameras.add(i);
     const cache = rp.caches[i];
-    const key = i + "|" + m.frame_id + "|" + t;
     let j = cache.length;
     while (j > 0 && cache[j - 1].t > t) j--;
     cache.splice(j, 0, { t, key, bmp });
@@ -1746,8 +1767,10 @@ function replayFeed(m) {
       const cut = cache.splice(0, cache.length - 24);
       cut.forEach((it) => { try { it.bmp.close(); } catch (e) {} });
     }
-    if (rp.next === null || t > rp.next) rp.next = t;
-  }).catch(() => { rp.inflight -= 1; });
+  }).catch(() => {
+    rp.inflight -= 1;
+    if (S.replay === rp && rp.generation === generation) replayError("回放图像解码失败，请重试并检查视频完整性");
+  });
 }
 
 async function reviewSession(job, eid, status) {
