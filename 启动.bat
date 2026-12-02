@@ -1,102 +1,55 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal DisableDelayedExpansion
+chcp 65001 >nul
 cd /d "%~dp0"
+set "EGO_ROOT=%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 if not exist "data\logs" mkdir "data\logs"
-set "BOOT=data\logs\boot.log"
-echo [%date% %time%] launcher start>> "%BOOT%"
-
-rem ---------- force restart: kill existing service ----------
+if not exist "data\logs" goto failed
+set "BOOT=%~dp0data\logs\boot.log"
+echo [%date% %time%] launcher start>>"%BOOT%"
 echo ============================================================
-echo   [WARN] Force restart: any running service will be killed,
-echo          and a recording in progress will be stopped.
+echo [WARN] Force restart will stop the old service and recording.
 echo ============================================================
-echo [%date% %time%] force restart: stopping old service>> "%BOOT%"
-powershell -NoProfile -Command "$p=@(); $p+=(Get-CimInstance Win32_Process -Filter 'Name=''python.exe''' | Where-Object { $_.CommandLine -like '*app.server*' } | Select-Object -ExpandProperty ProcessId); $p+=(Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess); $p=$p | Where-Object { $_ } | Sort-Object -Unique; foreach ($procId in $p) { try { Stop-Process -Id $procId -Force -ErrorAction Stop; Write-Output ('killed pid ' + $procId) } catch {} }" >> "%BOOT%" 2>&1
 
-rem wait up to 10s for the port to be released
-for /L %%n in (1,1,10) do (
-  powershell -NoProfile -Command "try{(New-Object Net.Sockets.TcpClient).Connect('127.0.0.1',8899);exit 0}catch{exit 1}" >nul 2>nul
-  if !errorlevel! neq 0 goto ports_free
-  timeout /t 1 /nobreak >nul
-)
-echo [%date% %time%] WARN port 8899 still in use>> "%BOOT%"
+rem Stop the old service, then wait for the port to be released.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { $ids=@(Get-CimInstance Win32_Process -Filter 'Name=''python.exe''' | Where-Object { $_.CommandLine -like '*app.server*' } | Select-Object -ExpandProperty ProcessId); $ids+=@(Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess); foreach ($procId in ($ids | Where-Object { $_ -gt 0 } | Sort-Object -Unique)) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }; for ($i=0; $i -lt 10; $i++) { if (-not (Get-NetTCPConnection -LocalPort 8899 -State Listen -ErrorAction SilentlyContinue)) { exit 0 }; Start-Sleep -Seconds 1 }; throw 'Port 8899 is still in use.' } catch { Write-Output $_; exit 1 }" >>"%BOOT%" 2>&1
+if errorlevel 1 goto failed
 
-:ports_free
-echo [%date% %time%] old service stopped>> "%BOOT%"
-
-rem ---------- pick a working python ----------
-set "PY="
-if exist "%~dp0python_path.txt" (
-  set /p PY=<"%~dp0python_path.txt"
-  echo [%date% %time%] python from python_path.txt>> "%BOOT%"
-)
-if not defined PY if exist "%~dp0runtime\python311\python.exe" set "PY=%~dp0runtime\python311\python.exe"
-if not defined PY for /f "delims=" %%i in ('dir /s /b /a-d "%USERPROFILE%\Downloads\python.exe" 2^>nul ^| findstr /i /c:"\runtime\python311\python.exe"') do if not defined PY set "PY=%%i"
-if not defined PY for /f "delims=" %%i in ('py -3.11 -c "import sys;print(sys.executable)" 2^>nul') do set "PY=%%i"
-if not defined PY for /f "delims=" %%i in ('python -c "import sys;print(sys.executable)" 2^>nul') do set "PY=%%i"
-
-if not defined PY (
-  echo [%date% %time%] ERROR no python found>> "%BOOT%"
-  echo [ERROR] No usable Python 3.11 found.
-  echo         Create python_path.txt in this folder with the full path to python.exe
-  pause
-  exit /b 1
-)
-echo [%date% %time%] python=%PY%>> "%BOOT%"
-
-rem python 可执行性检查（杀进程后文件句柄释放需要时间，最多重试 3 次）
-set "PY_OK=0"
-for /L %%n in (1,1,3) do (
-  "%PY%" -c "import sys" >nul 2>nul
-  if !errorlevel! equ 1 (
-    echo [%date% %time%] python check attempt %%n failed, retrying...>> "%BOOT%"
-    timeout /t 1 /nobreak >nul
-  ) else (
-    set "PY_OK=1"
-    goto py_ok
-  )
-)
-:py_ok
-if "!PY_OK!" neq "1" (
-  echo [%date% %time%] ERROR python not executable after 3 retries: %PY%>> "%BOOT%"
-  echo [ERROR] Python cannot run: %PY%
-  pause
-  exit /b 1
-)
-echo [%date% %time%] python executable ok>> "%BOOT%"
+rem Read UTF-8 paths in PowerShell, not with SET /P.
+rem stdout and stderr must use different log files.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; try { $root=$env:EGO_ROOT; $candidates=@(); $pathFile=Join-Path $root 'python_path.txt'; if (Test-Path -LiteralPath $pathFile) { $p=(Get-Content -LiteralPath $pathFile -Raw -Encoding UTF8).Trim(); if ($p) { $candidates+=$p } }; $candidates+=(Join-Path $root 'runtime\python311\python.exe'); foreach ($name in @('py','python')) { if (Get-Command $name -ErrorAction SilentlyContinue) { if ($name -eq 'py') { $p=& py -3.11 -c 'import sys; print(sys.executable)' 2>$null } else { $p=& python -c 'import sys; print(sys.executable)' 2>$null }; if ($LASTEXITCODE -eq 0 -and $p) { $candidates+=([string]($p | Select-Object -Last 1)).Trim() } } }; $python=$null; foreach ($p in $candidates) { if (Test-Path -LiteralPath $p -PathType Leaf) { & $p -c 'import sys' *> $null; if ($LASTEXITCODE -eq 0) { $python=$p; break } } }; if (-not $python) { throw 'No usable Python found. Check python_path.txt or runtime\python311\python.exe.' }; Write-Output ('Python: '+$python); $proc=Start-Process -FilePath $python -ArgumentList '-u','-m','app.server' -WorkingDirectory $root -RedirectStandardOutput (Join-Path $root 'data\logs\launcher.log') -RedirectStandardError (Join-Path $root 'data\logs\launcher-error.log') -WindowStyle Minimized -PassThru; Write-Output ('Started PID: '+$proc.Id) } catch { Write-Output $_; exit 1 }" >>"%BOOT%" 2>&1
+if errorlevel 1 goto failed
 
 echo ============================================================
 echo Ego Capture Service starting...
-echo   Python: %PY%
 echo ============================================================
+set /a ATTEMPT=0
 
-start "EgoCapture" /min cmd /c ""%PY%" -u -m app.server > "data\logs\launcher.log" 2>&1"
-echo [%date% %time%] service spawned>> "%BOOT%"
+:wait_ready
+set /a ATTEMPT+=1
+powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'http://127.0.0.1:8899/' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop | Out-Null; exit 0 } catch { exit 1 }" >nul 2>&1
+if not errorlevel 1 goto ready
+echo Waiting... %ATTEMPT% / 30
+if %ATTEMPT% geq 30 goto timed_out
+timeout /t 1 /nobreak >nul
+goto wait_ready
 
-set "READY="
-for /L %%n in (1,1,30) do (
-  if not defined READY (
-    powershell -NoProfile -Command "try { Invoke-WebRequest -Uri 'http://127.0.0.1:8899/' -UseBasicParsing -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }" >nul 2>nul
-    if !errorlevel! equ 0 (
-      set "READY=1"
-      echo [%date% %time%] ready after %%n s>> "%BOOT%"
-      echo Service ready after %%n seconds. Opening browser...
-      start "" "http://127.0.0.1:8899/"
-    ) else (
-      echo Waiting... %%n / 30
-      timeout /t 1 /nobreak >nul
-    )
-  )
-)
-
-if not defined READY (
-  echo [%date% %time%] TIMEOUT, see launcher.log>> "%BOOT%"
-  echo [WARN] Service not ready in 30s. Log:
-  echo ------------------------------------------------------------
-  if exist "data\logs\launcher.log" powershell -NoProfile -Command "Get-Content 'data\logs\launcher.log' -Tail 30"
-  echo ------------------------------------------------------------
-  pause
-  exit /b 1
-)
-
+:ready
+echo [%date% %time%] service ready>>"%BOOT%"
+echo Service ready. Opening browser...
+start "" "http://127.0.0.1:8899/"
 exit /b 0
+
+:timed_out
+echo [ERROR] Service did not become ready after 30 checks.
+goto show_logs
+
+:failed
+echo [ERROR] Launcher failed. Check the logs below.
+
+:show_logs
+powershell -NoProfile -Command "$root=$env:EGO_ROOT; foreach ($name in @('boot.log','launcher.log','launcher-error.log')) { $p=Join-Path $root ('data\logs\'+$name); if (Test-Path -LiteralPath $p) { Write-Output ('========== '+$name+' =========='); Get-Content -LiteralPath $p -Encoding UTF8 -Tail 30 } }"
+pause
+exit /b 1
