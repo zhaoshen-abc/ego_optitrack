@@ -891,12 +891,15 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     if camera_head is not None and t_cam0_camera is not None:
                         cp, cv = interpolate(times, head[0], ts[chosen], head[2], int(cfg["max_state_gap_ms"]*1e6), segments=segments)
                         cq, cqv = interpolate(times, head[1], ts[chosen], head[2], int(cfg["max_state_gap_ms"]*1e6), True, segments)
-                        if not (cv & cqv).all():
-                            warnings.append("Camera %s world trajectory not fully supported; omitted" % name)
-                        else:
-                            mats = np.tile(np.eye(4), (len(chosen),1,1))
-                            mats[:,:3,:3], mats[:,:3,3] = qmatrix(cq), cp
-                            dataset(f, "camera_extrinsics/"+name, world @ mats @ camera_head @ t_cam0_camera, "float64")
+                        supported = cv & cqv
+                        if not supported.all():
+                            warnings.append("Camera %s world trajectory has unsupported rows; marked invalid" % name)
+                        mats = np.tile(np.eye(4), (len(chosen),1,1))
+                        mats[:,:3,:3], mats[:,:3,3] = qmatrix(cq), cp
+                        poses = world @ mats @ camera_head @ t_cam0_camera
+                        poses[~supported] = np.nan
+                        dataset(f, "camera_extrinsics/"+name, poses, "float64")
+                        dataset(f, "provenance/camera_extrinsics_valid/"+name, supported)
                     source_ref = origin+"!/rgb/cam%d.avi" % i if source_origin else str(source)
                     episode["cameras"][name] = {"frames": len(chosen), "source_video": rel if cfg["compact_directory"] else source_ref,
                                                        "source_frame_indices": chosen.tolist()}

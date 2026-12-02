@@ -160,6 +160,14 @@ class ConversionTests(unittest.TestCase):
                 np.testing.assert_array_equal(f["time_stamp/head_state"][:], np.array(times)*1000)
                 self.assertFalse(f["head_state/valid"][:].all())
                 self.assertFalse(f["provenance/imu_support_valid"][0])
+                name = "CAMERA_HEAD_STEREO_FISHEYE_0"
+                poses = f["camera_extrinsics/"+name][:]
+                supported = f["provenance/camera_extrinsics_valid/"+name][:]
+                self.assertEqual(poses.shape, (10,4,4))
+                self.assertTrue(supported.any())
+                self.assertFalse(supported.all())
+                self.assertTrue(np.isnan(poses[~supported]).all())
+                self.assertTrue(np.isfinite(poses[supported]).all())
             self.assertFalse(validate_episode(root)["errors"])
             convert_session(root, root, cfg)
             self.assertEqual((root/"rgb/cam0.avi").read_bytes(), video)

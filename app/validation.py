@@ -104,7 +104,13 @@ def validate_episode(directory):
             if "camera_extrinsics/"+name in f:
                 m = f["camera_extrinsics/"+name][:]
                 check(m.shape == (len(ts),4,4) and m.dtype == np.float64, "World extrinsic shape mismatch")
-                for matrix in m:
+                mask_path = "provenance/camera_extrinsics_valid/"+name
+                mask = f[mask_path][:] if mask_path in f else np.ones(len(m), dtype=bool)
+                check(mask.shape == (len(ts),) and mask.dtype == np.bool_, "World extrinsic validity mask mismatch")
+                if mask.shape != (len(m),) or mask.dtype != np.bool_:
+                    continue
+                check(np.isnan(m[~mask]).all(), "Unsupported world extrinsics must be NaN: " + name)
+                for matrix in m[mask]:
                     try:
                         transform(matrix, name)
                     except ValueError:

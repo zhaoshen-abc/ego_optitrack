@@ -1478,7 +1478,7 @@ async function openSession(job, eid) {
     '<div class="replay-grid">' +
     [0, 1, 2, 3].map((i) => '<div class="replay-cam"><canvas data-rc="' + i + '"></canvas>' +
       '<canvas class="cam-overlay" data-rov="' + i + '" width="480" height="300"></canvas>' +
-      '<span class="cam-label">CAM ' + i + "</span></div>").join("") +
+      '<span class="cam-label" data-projection-label="' + i + '">CAM ' + i + "</span></div>").join("") +
     "</div>" +
     '<div class="replay-bar"><button class="btn small" id="rp-play">播放</button>' +
     '<input id="rp-range" type="range" min="0" max="1000" value="0">' +
@@ -1876,6 +1876,12 @@ function paintReplay() {
     try {
       cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
       cell.key = best.key;  // 只在真正画成功后记录，避免绘制失败后永久跳过
+      const label = $('[data-projection-label="' + i + '"]');
+      if (label) {
+        const reason = OV.repOn && best.pose && best.pose.projection_error;
+        label.textContent = "CAM " + i + (reason ? " · 投影数据不可用" : "");
+        label.title = reason || "";
+      }
       if (OV.repOn && OV.repCtx && OV.repCtx[i]) {
         const ctx = OV.repCtx[i];
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);

@@ -57,6 +57,12 @@ def pose(data, t, camera=None):
         row = int(np.argmin(np.abs(times-target[0])))
         ext = a.get("camera_extrinsics/"+name)
         k = a.get("distorted_camera_intrinsics/"+name)
+        if ext is None:
+            result["projection_error"] = "HDF5 缺少该相机的世界姿态，需重新生成交付"
+        elif k is None:
+            result["projection_error"] = "HDF5 缺少该相机内参"
+        elif not np.isfinite(ext[row]).all():
+            result["projection_error"] = "当前帧相机姿态无效"
         if ext is not None and k is not None and np.isfinite(ext[row]).all():
             m = ext[row]
             model = a.get("camera_params/"+name+"/distortion_model", b"")
@@ -71,4 +77,6 @@ def pose(data, t, camera=None):
             result["projection"] = {"world_camera": {"p": (m[:3,3]*1000).tolist(), "q": matrixq(m[:3,:3]).tolist()},
                 "intrinsic": {"fx": float(k[0,0])*480/width, "fy": float(k[1,1])*300/height,
                               "cx": float(k[0,2])*480/width, "cy": float(k[1,2])*300/height}, "distortion": distortion}
+            if not any(hand["bones"] for hand in hands):
+                result["projection_error"] = "当前帧无有效手部坐标"
     return result
