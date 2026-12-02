@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import analysis, config, handeye, hub, episodes, state, tasks, util
 from .recorder import RECORDER
+from .rigids import display_only
 from .sensors.camera import CameraSource
 from .sensors.mocap import MocapSource
 
@@ -131,7 +132,7 @@ def resolve_head_rigid():
         return rid
     frame = st.get("latest_mocap") or {}
     for key, rb in (frame.get("rigids") or {}).items():
-        if rb and rb.get("track") and rb.get("p"):
+        if rb and rb.get("track") and rb.get("p") and not display_only(rb.get("name")) and not rb.get("display_only"):
             return int(key)
     return None
 
@@ -280,7 +281,9 @@ class App(object):
                     last_frame = frame.get("frame")
                     rigids = {
                         rid: {"p": rb.get("p"), "q": rb.get("q"),
-                              "track": bool(rb.get("track"))}
+                              "track": bool(rb.get("track")), "name": rb.get("name"),
+                              "display_only": bool(rb.get("display_only")),
+                              "markers": rb.get("markers") if rb.get("display_only") else None}
                         for rid, rb in (frame.get("rigids") or {}).items()
                     }
                     hands = frame.get("hands") or []

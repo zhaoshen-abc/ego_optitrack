@@ -287,10 +287,15 @@ async function refreshOverlay(sid, heId) {
 }
 
 /* 头环刚体：后端解析优先，其次名称匹配，最后取当前可跟踪刚体 */
+function displayOnlyRigid(id, rigid) {
+  return !!(rigid && rigid.display_only) ||
+    String((rigid && rigid.name) || rigidName(id)).trim() === "三角铁";
+}
+
 function headRigidId(rigids, params) {
   const valid = (id) => {
     const rb = rigids[String(id)];
-    return rb && rb.p && rb.q ? String(id) : null;
+    return rb && !displayOnlyRigid(id, rb) && rb.track !== false && rb.p && rb.q ? String(id) : null;
   };
   if (params && params.head_rigid != null) {
     const hit = valid(params.head_rigid);
@@ -304,7 +309,7 @@ function headRigidId(rigids, params) {
     }
   }
   for (const id in rigids) {
-    if (rigids[id] && rigids[id].track && rigids[id].p && rigids[id].q) return id;
+    if (valid(id)) return id;
   }
   return null;
 }
@@ -451,6 +456,42 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
       ctx.fill();
     }
   });
+  // Display-only scene reference: origin, orientation axes and measured markers.
+  for (const id in rigids) {
+    const rb = rigids[id];
+    if (!displayOnlyRigid(id, rb) || !rb.track || !rb.p || !rb.q) continue;
+    const origin = project(rb.p);
+    if (!origin || !origin.every(Number.isFinite)) continue;
+    ctx.save();
+    ctx.strokeStyle = "#ffb84a";
+    ctx.fillStyle = "#ffb84a";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(origin[0], origin[1], 5, 0, Math.PI * 2);
+    ctx.stroke();
+    const markers = (rb.markers || []).filter((p) => p && p.length === 3).map(project).filter(Boolean);
+    if (markers.length === 3) {
+      ctx.beginPath();
+      ctx.moveTo(markers[0][0], markers[0][1]);
+      markers.slice(1).forEach((uv) => ctx.lineTo(uv[0], uv[1]));
+      ctx.closePath();
+      ctx.stroke();
+    }
+    markers.forEach((uv) => {
+      ctx.beginPath(); ctx.arc(uv[0], uv[1], 3, 0, Math.PI * 2); ctx.fill();
+    });
+    [[60,0,0,"#ef4444"], [0,60,0,"#22c55e"], [0,0,60,"#3b82f6"]].forEach((axis) => {
+      const rotated = qrot(rb.q, axis.slice(0,3));
+      const endpoint = project(rotated.map((v, i) => v + rb.p[i]));
+      if (!endpoint) return;
+      ctx.strokeStyle = axis[3];
+      ctx.beginPath(); ctx.moveTo(origin[0], origin[1]);
+      ctx.lineTo(endpoint[0], endpoint[1]); ctx.stroke();
+    });
+    ctx.font = "12px sans-serif";
+    ctx.fillText("三角铁 · ID " + id, origin[0] + 9, origin[1] - 9);
+    ctx.restore();
+  }
 }
 
 function drawLiveOverlay(camIndex, host, t) {
@@ -664,8 +705,11 @@ function renderMocapList() {
     return '<div class="pose-row' + (lost ? " pose-lost" : "") + '">' +
       '<span class="pose-dot" style="background:' +
       (lost ? "#64748b" : MO_COLORS[i % MO_COLORS.length]) + '"></span>' +
-      '<div class="pose-main"><b>' + esc(role || rigidName(id)) + "</b>" +
-      '<span class="pose-sub">' + esc(rigidName(id)) + (lost ? " · 丢失" : "") + "</span></div>" +
+      '<div class="pose-main"><b>' + esc(displayOnlyRigid(id, rb) ? "三角铁" : role || rigidName(id)) + "</b>" +
+      '<span class="pose-sub">' + esc(rb.name || rigidName(id)) + (lost ? " · 丢失" : "") +
+      (displayOnlyRigid(id, rb) ? " · ID " + esc(id) + " · 仅显示，不记录" : "") + "</span>" +
+      (displayOnlyRigid(id, rb) && !lost && rb.q ? '<span class="pose-sub">q(xyzw): ' +
+        rb.q.map((v) => Number(v).toFixed(3)).join(" / ") + "</span>" : "") + "</div>" +
       '<span class="pose-xyz">' + (lost ? "—" : p.map((v) => Math.round(v)).join(" / ")) +
       "</span></div>";
   });
@@ -1818,7 +1862,7 @@ async function reviewSession(job, eid, status) {
 
 /* ------------------------------------------------------------------ 设置 */
 function fillRigidSelects(rigids) {
-  const opts = ['<option value="">不绑定</option>'].concat(rigids.map((r) =>
+  const opts = ['<option value="">不绑定</option>'].concat(rigids.filter((r) => !displayOnlyRigid(r.id, r)).map((r) =>
     '<option value="' + r.id + '">' + esc(r.id + " · " + r.name) + "</option>")).join("");
   [["#s-head", "head_rigid"], ["#s-left", "left_hand_rigid"], ["#s-right", "right_hand_rigid"]]
     .forEach(([sel, key]) => {

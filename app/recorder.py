@@ -10,6 +10,7 @@ import queue
 import copy
 
 from . import config, handeye, state, util
+from .rigids import display_only, display_only_ids, recorded_markers
 from .avi import MjpegAviWriter
 
 CAM_NAMES = [c[2] for c in config.CAMERAS]
@@ -187,6 +188,12 @@ class Recorder(object):
             if self.mode != "idle":
                 raise RuntimeError("正在录制中")
             handeye.active_id()
+            settings = config.load_settings()
+            excluded = display_only_ids({r["id"]: r.get("name")
+                                         for r in (state.get_state().get("rigids") or [])})
+            if any(str(settings.get(role)) in excluded for role in
+                   ("head_rigid", "left_hand_rigid", "right_hand_rigid")):
+                raise ValueError("三角铁仅供实时显示，不能绑定为采集头环或手部刚体")
             job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled", device)
             root = os.path.join(config.EPISODES_DIR, job_slug, eid)
             for sub in ("rgb", "hand_gt", "head_pose", "calibration", "alignment",
@@ -206,7 +213,6 @@ class Recorder(object):
             self.cam_preview = {}
             self.last_error = ""
             self.io_stats = self._new_io_stats()
-            settings = config.load_settings()
             session_uuid = uuid.uuid4().hex
             self.meta = {
                 "schema": "ego-episode-v1",
@@ -237,7 +243,8 @@ class Recorder(object):
                     "right_hand": settings.get("right_hand_rigid"),
                 },
                 "rigid_names": {str(r.get("id")): r.get("name") or ""
-                                for r in (state.get_state().get("rigids") or [])},
+                                for r in (state.get_state().get("rigids") or [])
+                                if not display_only(r.get("name"))},
                 "sync_method": "software-nearest-neighbor",
                 "cameras": [{"camera": i, "stream_name": n} for i, n in enumerate(CAM_NAMES)],
             }
@@ -283,10 +290,18 @@ class Recorder(object):
             if self.mode not in ("recording", "stopping") or self.mocap_fh is None:
                 return
             t = max(0.0, frame["host"] - self.start_host) if self.start_host else 0.0
+            names = names if names is not None else {
+                r["id"]: r.get("name") for r in (state.get_state().get("rigids") or [])}
+            excluded = display_only_ids(names)
+            excluded.update(str(rid) for rid, rb in frame["rigids"].items()
+                            if rb.get("display_only") or display_only(rb.get("name")))
+            rigids = {rid: {key: value for key, value in rb.items()
+                            if key not in ("name", "display_only")}
+                      for rid, rb in frame["rigids"].items() if str(rid) not in excluded}
             row = {"frame": frame["frame"], "t": round(t, 6), "host": frame["host"],
-                   "ts_us": frame["ts_us"], "rigids": frame["rigids"],
+                   "ts_us": frame["ts_us"], "rigids": rigids,
                    "hands": frame.get("hands") or [],
-                   "markers": frame.get("markers") or []}
+                   "markers": recorded_markers(frame.get("markers") or [], excluded)}
             try:
                 self.mocap_fh.write(json.dumps(row, ensure_ascii=False,
                                                separators=(",", ":")) + "\n")

@@ -50,6 +50,8 @@ class RecorderTests(unittest.TestCase):
             with patch.object(config, "EPISODES_DIR", directory), \
                     patch.object(config, "ensure_dirs"), \
                     patch.object(config, "load_settings", return_value=settings), \
+                    patch("app.state.get_state", return_value={"rigids": [
+                        {"id": 0, "name": "head"}, {"id": 7, "name": "三角铁"}]}), \
                     patch("app.handeye.active_id", return_value=None), \
                     patch("app.handeye.snapshot_to", return_value=None), \
                     patch("app.postprocess.enqueue", return_value={"state": "queued"}) as enqueue, \
@@ -82,6 +84,7 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(meta["frames"]["imu"], 1)
                 self.assertEqual(meta["frames"]["camera"]["0"], 2)
                 self.assertEqual(meta["capture_build"], config.CAPTURE_BUILD)
+                self.assertEqual(meta["rigid_names"], {"0": "head"})
                 self.assertEqual(meta["capture_io"]["accepted"]["camera0"], 1)
                 rows = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
                 self.assertEqual([row["frame"] for row in rows], [1,2])

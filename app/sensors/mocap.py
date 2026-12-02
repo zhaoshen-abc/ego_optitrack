@@ -7,6 +7,7 @@ import time
 
 from .. import config, state, util
 from ..recorder import RECORDER
+from ..rigids import display_only
 
 
 class MocapSource(threading.Thread):
@@ -150,18 +151,19 @@ class MocapSource(threading.Thread):
         out = {}
         # 先铺满资产里所有刚体，未跟踪的也记录（track=false），保证消息完整
         for rid in self.rigids:
-            out[str(rid)] = {"q": None, "p": None, "track": False}
+            out[str(rid)] = {"name": self.names.get(rid, ""), "q": None, "p": None, "track": False}
         for rb in f.rigidBodys:
             rid = int(rb.Id)
             if rb.IsTrack:
                 out[str(rid)] = {
+                    "name": self.names.get(rid, ""),
                     "q": [round(float(rb.qx), 5), round(float(rb.qy), 5),
                           round(float(rb.qz), 5), round(float(rb.qw), 5)],
                     "p": [round(float(rb.X), 3), round(float(rb.Y), 3), round(float(rb.Z), 3)],
                     "track": True,
                 }
             else:
-                out[str(rid)] = {"q": None, "p": None, "track": False}
+                out[str(rid)] = {"name": self.names.get(rid, ""), "q": None, "p": None, "track": False}
         for m in f.markers:
             mid = int(m.Id)
             rid, k = divmod(mid - 20000, 100)
@@ -171,6 +173,8 @@ class MocapSource(threading.Thread):
             slot = out[str(rid)]
             slot.setdefault("markers", [None, None, None])[k] = [
                 round(float(m.X), 3), round(float(m.Y), 3), round(float(m.Z), 3)]
+        for rigid in out.values():
+            rigid["display_only"] = display_only(rigid.get("name"))
         return out
 
     @staticmethod
