@@ -193,6 +193,14 @@ class ConversionTests(unittest.TestCase):
                 self.assertTrue(valid[:,1].all())
                 self.assertFalse(f["hand_state/left/confidence_valid"][:,1].all())
                 np.testing.assert_array_equal(f["time_stamp/head_state"][:], np.array(times[1:])*1000)
+                source_ts = f["time_stamp/mocap_state"][:]
+                self.assertGreater(len(source_ts), n)
+                self.assertTrue((np.diff(source_ts) < 9_000_000).all())
+                indices = f["mocap_state/source_row_index"][:]
+                raw = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
+                np.testing.assert_array_equal(source_ts, [raw[i]["ts_us"]*1000 for i in indices])
+                self.assertEqual(f["mocap_state/hand/left/pos"].shape, (len(source_ts),3,3))
+                self.assertEqual(f["mocap_state"].attrs["quaternion_order"], "xyzw")
                 name = f["meta_info/frame_name"].asstr()[0]
                 k = f["camera_intrinsics/"+name][:]
                 self.assertEqual(k[0,0], k[1,1]); self.assertEqual(k[0,2], 15.5)

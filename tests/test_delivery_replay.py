@@ -8,10 +8,33 @@ import h5py
 import numpy as np
 from app import config, episodes
 from app.avi import MjpegAviWriter
-from app.delivery_replay import replay_query
+from app.delivery_replay import replay_query, pose
 
 
 class PublishedReplayTests(unittest.TestCase):
+    def test_source_rate_states_survive_primary_gap_but_not_mocap_invalidity(self):
+        times = np.arange(9, dtype=np.int64)*8_333_333 + 1_000_000_000
+        arrays = {"time_stamp/mocap_state": times, "mocap_state/segment": np.zeros(9, dtype=np.int64),
+                  "time_stamp/head_state": times[[0,8]], "time_stamp/hand_state": times[[0,8]]}
+        for group in ("head", "hand/left", "hand/right"):
+            shape = (9,) if group == "head" else (9,2)
+            arrays["mocap_state/"+group+"/pos"] = np.ones(shape+(3,))
+            arrays["mocap_state/"+group+"/ori"] = np.tile([0.,0.,0.,1.], shape+(1,))
+            arrays["mocap_state/"+group+"/valid"] = np.ones(shape, dtype=bool)
+        data = {"base": int(times[0]), "arrays": arrays, "joints": ["wrist", "thumb4"]}
+        # A secondary camera frame falls halfway through the missing CAM0 frame.
+        result = pose(data, .0333335)
+        self.assertEqual(len(result["hands"][0]["bones"]), 2)
+        self.assertTrue(result["rigids"]["0"]["track"])
+        arrays["mocap_state/segment"][5:] = 1
+        self.assertEqual(len(pose(data, .0375)["hands"][0]["bones"]), 0)
+        arrays["mocap_state/hand/left/valid"][4] = False
+        self.assertEqual(len(pose(data, .0333335)["hands"][0]["bones"]), 0)
+        self.assertEqual(len(pose(data, -.001)["hands"][0]["bones"]), 0)
+        arrays["mocap_state/segment"][:] = 0
+        arrays["time_stamp/mocap_state"][5:] += 100_000_000
+        self.assertEqual(len(pose(data, .07)["hands"][1]["bones"]), 0)
+
     def test_microsecond_endpoint_snap_does_not_bridge_gap_or_extrapolate(self):
         times = np.array([1_000_000_000,1_066_666_667], dtype=np.int64)
         self.assertEqual(replay_query(times, np.array([1_000_003_000]))[0], times[0])

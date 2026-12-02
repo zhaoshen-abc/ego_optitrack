@@ -41,11 +41,12 @@ def load(root):
                          "timestamps": [{"t": (int(t)-base)/1e9, "frame": int(fid)} for t, fid in zip(times, ids)]})
         arrays = {}
         def read(name, obj):
-            if isinstance(obj, h5py.Dataset) and (name.startswith(("head_state/", "hand_state/", "camera_extrinsics/", "distorted_camera_intrinsics/", "camera_params/", "time_stamp/"))):
+            if isinstance(obj, h5py.Dataset) and (name.startswith(("mocap_state/", "head_state/", "hand_state/", "camera_extrinsics/", "distorted_camera_intrinsics/", "camera_params/", "time_stamp/"))):
                 arrays[name] = obj[...]
         f.visititems(read)
         joints = f["meta_info/joint_names"].asstr()[...].tolist()
-    return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height}
+        gap = int(f["mocap_state"].attrs.get("max_gap_ns", 50_000_000)) if "mocap_state" in f else 50_000_000
+    return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height, "max_gap_ns": gap}
 
 
 def pose(data, t, camera=None):
@@ -54,16 +55,19 @@ def pose(data, t, camera=None):
     def sample(group, clock):
         times = a["time_stamp/"+clock]
         query = replay_query(times, target)
-        origin = int(times[0])
-        p, valid = interpolate(times-origin, a[group+"/pos"], query-origin, a[group+"/valid"], 50_000_000)
-        q, qvalid = interpolate(times-origin, a[group+"/ori"], query-origin, a.get(group+"/ori_valid", a[group+"/valid"]), 50_000_000, quaternion=True)
+        origin = int(times[0]) if len(times) else 0
+        segments = a.get("mocap_state/segment") if clock == "mocap_state" else None
+        gap = data.get("max_gap_ns", 50_000_000) if clock == "mocap_state" else 50_000_000
+        p, valid = interpolate(times-origin, a[group+"/pos"], query-origin, a[group+"/valid"], gap, segments=segments)
+        q, qvalid = interpolate(times-origin, a[group+"/ori"], query-origin, a.get(group+"/ori_valid", a[group+"/valid"]), gap, quaternion=True, segments=segments)
         return p[0], q[0], valid[0], qvalid[0]
-    hp, hq, hv, hqv = sample("head_state", "head_state")
+    high_rate = "time_stamp/mocap_state" in a
+    hp, hq, hv, hqv = sample("mocap_state/head", "mocap_state") if high_rate else sample("head_state", "head_state")
     rigids = {"0": {"p": (hp*1000).tolist() if hv else None,
                      "q": hq.tolist() if hqv else None, "track": bool(hv and hqv)}}
     hands = []
     for side in ("left", "right"):
-        p, q, valid, qvalid = sample("hand_state/"+side, "hand_state")
+        p, q, valid, qvalid = sample("mocap_state/hand/"+side, "mocap_state") if high_rate else sample("hand_state/"+side, "hand_state")
         bones = [{"id": i, "name": name, "p": (p[i]*1000).tolist(),
                   "q": q[i].tolist() if qvalid[i] else None} for i, name in enumerate(data["joints"]) if valid[i]]
         hands.append({"name": side+"Hand", "track": bool(bones), "bones": bones})

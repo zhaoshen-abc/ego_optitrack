@@ -56,6 +56,40 @@ def validate_episode(directory):
               and np.all(np.abs(np.linalg.norm(hq[valid],axis=-1)-1) <= .001), "Invalid head orientation")
         joints = f["meta_info/joint_names"].asstr()[:].tolist()
         j = len(joints)
+        if "mocap_state" in f:
+            required_source = ["time_stamp/mocap_state", "mocap_state/segment", "mocap_state/source_row_index"]
+            for group in ("head", "hand/left", "hand/right"):
+                required_source.extend("mocap_state/"+group+"/"+key for key in ("pos", "ori", "valid"))
+                if group != "head":
+                    required_source.extend("mocap_state/"+group+"/"+key for key in ("ori_valid", "confidence_valid", "confidence_known"))
+            absent = [key for key in required_source if key not in f]
+            check(not absent, "Incomplete source-rate mocap schema: " + ", ".join(absent))
+            if not absent:
+                source_ts = f["time_stamp/mocap_state"][:]
+                timestamps(source_ts, "Invalid source-rate mocap timestamps")
+                m = len(source_ts)
+                for key in ("segment", "source_row_index"):
+                    rows = f["mocap_state/"+key][:]
+                    check(rows.shape == (m,) and rows.dtype == np.int64, "Invalid mocap " + key)
+                    if key == "source_row_index":
+                        check(np.all(np.diff(rows) == 1), "Noncontiguous mocap source rows")
+                for group in ("head", "hand/left", "hand/right"):
+                    prefix = "mocap_state/"+group+"/"
+                    p, q, v = [f[prefix+key][:] for key in ("pos", "ori", "valid")]
+                    o = f[prefix+"ori_valid"][:] if group != "head" else v
+                    shape = (m,) if group == "head" else (m,j)
+                    correct = p.shape == shape+(3,) and q.shape == shape+(4,) and v.shape == o.shape == shape
+                    check(correct, "Source-rate shape mismatch: " + group)
+                    if not correct:
+                        continue
+                    check(p.dtype == q.dtype == np.float64 and v.dtype == o.dtype == np.bool_, "Source-rate dtype mismatch")
+                    check(np.isfinite(p[v]).all() and np.isnan(p[~v]).all(), "Source-rate position/mask mismatch")
+                    check(np.isfinite(q[o]).all() and np.isnan(q[~o]).all() and np.all(~o | v), "Source-rate orientation/mask mismatch")
+                    check(np.all(np.abs(np.linalg.norm(q[o], axis=-1)-1) <= .001), "Source-rate quaternion not normalized")
+                    if group != "head":
+                        for key in ("confidence_valid", "confidence_known"):
+                            mask = f[prefix+key][:]
+                            check(mask.shape == shape and mask.dtype == np.bool_, "Source-rate confidence mask mismatch")
         check(len(set(joints)) == j and joints.count("wrist") == 1, "Invalid joint names")
         links = f["meta_info/joint_links"][:]
         check(links.ndim == 2 and links.shape[1] == 2 and links.dtype == np.int64

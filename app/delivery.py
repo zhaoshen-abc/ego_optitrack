@@ -781,6 +781,28 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 dataset(f, "time_stamp/head_state", target[selected], "int64")
                 dataset(f, "time_stamp/hand_state", target[selected], "int64")
                 dataset(f, "provenance/primary_source_frame_index", selected, "int64")
+                # Keep source-rate support independent of primary-camera frame loss.
+                video_lo = min(int(ts[0]) for ts in camera_times.values() if len(ts)) if cfg["preserve_recording"] else lo
+                video_hi = max(int(ts[-1]) for ts in camera_times.values() if len(ts)) if cfg["preserve_recording"] else hi
+                start = max(0, int(np.searchsorted(times, video_lo))-1)
+                stop = min(len(times), int(np.searchsorted(times, video_hi, side="right"))+1)
+                source_indices = np.arange(start, stop)
+                source_times = times[source_indices]
+                episode["mocap_state"] = {"samples": len(source_indices), "clock": "camera-aligned; mapping applied once",
+                    "source_row_range": [start, stop], "boundary_support_samples": True,
+                    "max_gap_ms": cfg["max_state_gap_ms"], "position_unit": "m", "quaternion_order": "xyzw"}
+                dataset(f, "time_stamp/mocap_state", source_times, "int64")
+                dataset(f, "mocap_state/segment", np.asarray(segments)[source_indices], "int64")
+                dataset(f, "mocap_state/source_row_index", source_indices, "int64")
+                f["mocap_state"].attrs["max_gap_ns"] = int(cfg["max_state_gap_ms"]*1e6)
+                f["mocap_state"].attrs["clock"] = "camera-aligned nanoseconds; mocap clock mapping applied once"
+                f["mocap_state"].attrs["position_unit"] = "m"
+                f["mocap_state"].attrs["quaternion_order"] = "xyzw"
+                sp, sq = convert_pose(head[0][source_indices], head[1][source_indices], world, head_local)
+                sv = head[2][source_indices]
+                sp[~sv] = np.nan; sq[~sv] = np.nan
+                for key, value in (("pos", sp), ("ori", sq), ("valid", sv)):
+                    dataset(f, "mocap_state/head/"+key, value)
                 for side, (raw_p, raw_q, pv, qv, cv, ck) in hands.items():
                     p, valid = interpolate(times, raw_p, target[selected], pv, int(cfg["max_state_gap_ms"]*1e6), segments=segments)
                     q, ori_valid = interpolate(times, raw_q, target[selected], qv, int(cfg["max_state_gap_ms"]*1e6), True, segments)
@@ -807,6 +829,21 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     episode.setdefault("hand_joint_support", {})[side] = {
                         "names": names, "coordinate_valid_frames": valid.sum(axis=0).tolist(),
                         "confidence_valid_frames": confidence_valid.sum(axis=0).tolist()}
+                    # Apply exactly the same spatial transforms to source-rate states.
+                    sp = raw_p[source_indices] @ world[:3,:3].T + world[:3,3]
+                    sq = qmul(matrixq(world[:3,:3]), raw_q[source_indices])
+                    sv = pv[source_indices].copy()
+                    so = qv[source_indices].copy()
+                    sv[:, wrist] &= so[:, wrist]
+                    so &= sv
+                    if local is not None:
+                        sp[:, wrist], sq[:, wrist] = convert_pose(raw_p[source_indices, wrist],
+                            raw_q[source_indices, wrist], world, local)
+                    sp[~sv] = np.nan; sq[~so] = np.nan
+                    for key, value in (("pos", sp), ("ori", sq), ("valid", sv), ("ori_valid", so),
+                                       ("confidence_valid", cv[source_indices]), ("confidence_known", ck[source_indices] & pv[source_indices])):
+                        dataset(f, "mocap_state/hand/"+side+"/"+key, value)
+                    f["mocap_state/hand/"+side+"/valid"].attrs["meaning"] = "usable coordinates, not physical tracking certification"
                 dataset(f, "imu/data/"+cfg["imu_name"], "imu/"+cfg["imu_name"]+".csv")
                 for key, value in cfg["imu_calibration"].items():
                     dataset(f, "imu/calibration/"+cfg["imu_name"]+"/"+key, value)
