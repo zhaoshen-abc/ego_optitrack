@@ -283,7 +283,8 @@ class App(object):
                         rid: {"p": rb.get("p"), "q": rb.get("q"),
                               "track": bool(rb.get("track")), "name": rb.get("name"),
                               "display_only": bool(rb.get("display_only")),
-                              "markers": rb.get("markers") if rb.get("display_only") else None}
+                              "markers": rb.get("markers") if rb.get("display_only") else None,
+                              "marker_diagnostics": rb.get("marker_diagnostics") if rb.get("display_only") else None}
                         for rid, rb in (frame.get("rigids") or {}).items()
                     }
                     hands = frame.get("hands") or []

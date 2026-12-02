@@ -298,10 +298,12 @@ class Recorder(object):
             rigids = {rid: {key: value for key, value in rb.items()
                             if key not in ("name", "display_only")}
                       for rid, rb in frame["rigids"].items() if str(rid) not in excluded}
+            marker_ids = {mid for rid, rb in frame["rigids"].items() if str(rid) in excluded
+                          for mid in rb.get("marker_ids", []) if mid is not None}
             row = {"frame": frame["frame"], "t": round(t, 6), "host": frame["host"],
                    "ts_us": frame["ts_us"], "rigids": rigids,
                    "hands": frame.get("hands") or [],
-                   "markers": recorded_markers(frame.get("markers") or [], excluded)}
+                   "markers": recorded_markers(frame.get("markers") or [], excluded, marker_ids)}
             try:
                 self.mocap_fh.write(json.dumps(row, ensure_ascii=False,
                                                separators=(",", ":")) + "\n")

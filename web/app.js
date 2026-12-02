@@ -464,7 +464,7 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
   // Project only the three measured Marker points, never a synthetic rigid origin/axes.
   for (const id in rigids) {
     const rb = rigids[id];
-    if (!displayOnlyRigid(id, rb) || !rb.track) continue;
+    if (!displayOnlyRigid(id, rb)) continue;
     const markers = rigidMarkerPoints(rb).map((point) => ({ slot: point.slot, uv: project(point.p) }))
       .filter((point) => point.uv && point.uv.every(Number.isFinite));
     if (!markers.length) continue;
@@ -689,6 +689,7 @@ function renderMocapList() {
     const role = rigidRole(id);
     const helper = displayOnlyRigid(id, rb);
     const points = rigidMarkerPoints(rb);
+    const diagnostics = rb.marker_diagnostics;
     const lost = rb.track === false || !rb.p;
     return '<div class="pose-row' + (lost ? " pose-lost" : "") + '">' +
       '<span class="pose-dot" style="background:' +
@@ -697,11 +698,18 @@ function renderMocapList() {
       '<span class="pose-sub">' + esc(rb.name || rigidName(id)) + (lost ? " · 丢失" : "") +
       (displayOnlyRigid(id, rb) ? " · ID " + esc(id) + " · 仅显示，不记录" : "") + "</span>" +
       (helper ? [1,2,3].map((slot) => {
-        const point = !lost && points.find((item) => item.slot === slot);
+        const point = points.find((item) => item.slot === slot);
         return '<span class="pose-sub">P' + slot + " (mm): " +
-          (point ? point.p.map((v) => v.toFixed(1)).join(" / ") : "未跟踪") + "</span>";
-      }).join("") : "") + "</div>" +
-      '<span class="pose-xyz">' + (helper ? (lost ? 0 : points.length) + "/3 点" :
+          (point ? point.p.map((v) => v.toFixed(1)).join(" / ") : "未收到点坐标") + "</span>";
+      }).join("") : "") +
+      (helper && !points.length && !lost ? '<span class="pose-sub">刚体跟踪正常，三个 Marker 未收到或未关联</span>' : "") +
+      (helper && diagnostics && points.length < 3 ? '<span class="pose-sub">SDK Marker: ' +
+        esc(diagnostics.raw_count) + " 个 · ID " + esc((diagnostics.raw_ids || []).join(" / ") || "无") +
+        '</span><span class="pose-sub">关联: ' + esc(diagnostics.source) +
+        " · 点字段: " + esc((diagnostics.marker_fields || []).join(", ")) +
+        '</span><span class="pose-sub">刚体字段: ' + esc((diagnostics.rigid_fields || []).join(", ")) +
+        " · 资产字段: " + esc((diagnostics.asset_fields || []).join(", ")) + "</span>" : "") + "</div>" +
+      '<span class="pose-xyz">' + (helper ? points.length + "/3 点" :
         lost ? "—" : p.map((v) => Math.round(v)).join(" / ")) +
       "</span></div>";
   });
@@ -779,10 +787,13 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
   for (const id in rigids) {
     const rb = rigids[id];
     if (rb && displayOnlyRigid(id, rb)) {
-      if (rb.track) rigidMarkerPoints(rb).forEach((point) => items.push({
+      const points = rigidMarkerPoints(rb);
+      points.forEach((point) => items.push({
         id: id + ":marker:" + point.slot, p: point.p, track: true, marker: true,
         label: "三角铁 P" + point.slot,
       }));
+      if (!points.length && rb.p) items.push({ id, p: rb.p, track: rb.track !== false, marker: true,
+        label: "三角铁（刚体位置，非Marker）" });
       continue;
     }
     if (rb && rb.p) items.push({ id, p: rb.p, q: rb.q, track: rb.track !== false });

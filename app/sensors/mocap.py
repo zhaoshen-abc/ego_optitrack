@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """LuMo 动捕数据源：120Hz 刚体 + Marker，输出结构化帧。"""
 import collections
+import math
 import sys
 import threading
 import time
@@ -17,6 +18,8 @@ class MocapSource(threading.Thread):
         self.offsets = collections.deque(maxlen=240)
         self.rigids = []
         self.names = {}
+        self.marker_ids = {}
+        self.asset_fields = {}
         self._token = None
         self._restart = threading.Event()
 
@@ -123,6 +126,17 @@ class MocapSource(threading.Thread):
         changed = ids != self.rigids or names != self.names
         self.rigids = ids
         self.names = names
+        marker_ids, asset_fields = {}, {}
+        for rigid in rigids:
+            rid = int(rigid.get("Id", 0))
+            asset_fields[rid] = sorted(rigid)
+            explicit = rigid.get("MarkerIds", rigid.get("markerIds"))
+            if isinstance(explicit, (list, tuple)) and len(explicit) == 3:
+                try:
+                    marker_ids[rid] = [int(mid) for mid in explicit]
+                except (ValueError, TypeError):
+                    pass
+        self.marker_ids, self.asset_fields = marker_ids, asset_fields
         meta = {
             "source": "FZMotion / LuMo SDK",
             "frame_rate": config.MOCAP_FPS,
@@ -164,18 +178,70 @@ class MocapSource(threading.Thread):
                 }
             else:
                 out[str(rid)] = {"name": self.names.get(rid, ""), "q": None, "p": None, "track": False}
+        # Prefer explicit asset IDs / rigid-owned markers to the legacy ID convention.
+        linked = {}
+        for rid, ids in self.marker_ids.items():
+            if str(rid) in out:
+                for index, mid in enumerate(ids):
+                    linked[mid] = (rid, index)
+        raw_ids = [int(m.Id) for m in f.markers]
+        for rb in f.rigidBodys:
+            rid = int(rb.Id)
+            nested = getattr(rb, "markers", getattr(rb, "Markers", None))
+            if nested is None:
+                continue
+            if len(nested) != 3:
+                continue
+            target = out[str(rid)]
+            target["markers"] = [self._marker_position(m) for m in nested]
+            target["marker_ids"] = [int(m.Id) if hasattr(m, "Id") else None for m in nested]
+            target["marker_source"] = "rigid-owned-markers"
+            for index, mid in enumerate(target["marker_ids"]):
+                if mid is not None:
+                    linked[mid] = (rid, index)
         for m in f.markers:
             mid = int(m.Id)
-            rid, k = divmod(mid - 20000, 100)
+            rid, k = linked.get(mid, divmod(mid - 20000, 100))
+            owner = getattr(m, "RigidBodyId", getattr(m, "rigidBodyId", None))
+            index = getattr(m, "MarkerIndex", getattr(m, "markerIndex", None))
+            if owner is not None and index is not None:
+                rid, k = int(owner), int(index)
             # 只挂到真实存在的刚体上，避免 Marker 编号产生伪刚体条目
             if k < 0 or k > 2 or str(rid) not in out:
                 continue
             slot = out[str(rid)]
-            slot.setdefault("markers", [None, None, None])[k] = [
-                round(float(m.X), 3), round(float(m.Y), 3), round(float(m.Z), 3)]
+            position = self._marker_position(m)
+            slot.setdefault("markers", [None, None, None])[k] = position
+            if display_only(slot.get("name")):
+                slot.setdefault("marker_ids", [None, None, None])[k] = mid
+                slot["marker_source"] = ("explicit-owner" if owner is not None and index is not None
+                                         else "explicit-marker-ids" if mid in linked else "legacy-encoded-id")
         for rigid in out.values():
             rigid["display_only"] = display_only(rigid.get("name"))
+        for rid, rigid in out.items():
+            if rigid["display_only"]:
+                sdk_rigid = next((rb for rb in f.rigidBodys if str(rb.Id) == rid), None)
+                rigid["marker_diagnostics"] = {"raw_count": len(raw_ids), "raw_ids": raw_ids[:12],
+                    "source": rigid.get("marker_source", "unassociated"),
+                    "asset_fields": self.asset_fields.get(int(rid), []),
+                    "rigid_fields": sorted(getattr(sdk_rigid, "__dict__", {})),
+                    "marker_fields": sorted(getattr(f.markers[0], "__dict__", {})) if len(f.markers) else []}
         return out
+
+    @staticmethod
+    def _marker_position(marker):
+        if not bool(getattr(marker, "IsTrack", True)):
+            return None
+        try:
+            point = [float(marker.X), float(marker.Y), float(marker.Z)]
+        except (AttributeError, TypeError, ValueError):
+            if not isinstance(marker, (list, tuple)) or len(marker) != 3:
+                return None
+            try:
+                point = [float(value) for value in marker]
+            except (TypeError, ValueError):
+                return None
+        return [round(value, 3) for value in point] if all(math.isfinite(value) for value in point) else None
 
     @staticmethod
     def _markers(f):

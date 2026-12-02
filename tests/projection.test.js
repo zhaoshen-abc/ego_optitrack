@@ -29,7 +29,8 @@ assert.equal(dots,3,"Project only the three measured markers, not the rigid orig
 assert.deepEqual(positions,[[234,150],[246,150],[240,156]]);
 labels.length=0; dots=0;
 context.drawProjectionOn(canvas,0,{"0":head,"7":{...helper,track:false}},[],params);
-assert.equal(labels.length,0,"Do not project lost helper poses");
+assert.equal(labels.length,3,"Measured markers remain visible even when rigid pose solving is lost");
+labels.length=0; dots=0;
 assert.equal(context.headRigidId({"7":helper},{}),null,"Helper must not substitute for missing head");
 context.drawProjectionOn(canvas,0,{"0":head},[],params);
 assert.equal(labels.length,0,"Absent helper must not change the projection");
@@ -45,4 +46,8 @@ vm.runInContext(code.slice(code.indexOf("function drawPoseScene("), code.indexOf
 context.drawPoseScene(canvas,480,300,1,{zoom:1,yaw:0,pitch:0},{"7":helper},{},() => "origin",[]);
 assert.equal(dots,3,"3D scene must also display the three measured points only");
 assert.deepEqual(labels,["三角铁 P1","三角铁 P2","三角铁 P3"]);
+labels.length=0; dots=0;
+context.drawPoseScene(canvas,480,300,1,{zoom:1,yaw:0,pitch:0},{"7":{...helper,markers:[]}},{},() => "origin",[]);
+assert.equal(dots,1,"Missing marker association must not hide a tracked rigid entirely");
+assert.deepEqual(labels,["三角铁（刚体位置，非Marker）"]);
 console.log("Display-only rigid projection checks passed");

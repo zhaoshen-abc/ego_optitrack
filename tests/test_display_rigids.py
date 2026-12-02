@@ -11,6 +11,41 @@ from app.sensors.mocap import MocapSource
 
 
 class DisplayRigidTests(unittest.TestCase):
+    def test_explicit_asset_marker_ids_override_encoded_id_assumption(self):
+        source = MocapSource()
+        source._apply_assets({"rigidBodies": [{"Id":8,"Name":"三角铁","MarkerIds":[101,205,309]}]})
+        body = SimpleNamespace(Id=8,IsTrack=True,qx=0,qy=0,qz=0,qw=1,X=1,Y=2,Z=3)
+        raw = SimpleNamespace(rigidBodys=[body], markers=[
+            SimpleNamespace(Id=mid,X=x,Y=2,Z=3) for mid,x in [(309,3),(101,1),(205,2)]])
+        rigid = source._rigid_map(raw)["8"]
+        self.assertEqual(rigid["markers"],[[1,2,3],[2,2,3],[3,2,3]])
+        self.assertEqual(rigid["marker_ids"],[101,205,309])
+        self.assertEqual(recorded_markers(source._markers(raw), {"8"}, set(rigid["marker_ids"])), [])
+
+    def test_rigid_owned_markers_and_untracked_individual_point(self):
+        source = MocapSource()
+        source.rigids,source.names=[8],{8:"三角铁"}
+        body = SimpleNamespace(Id=8,IsTrack=True,qx=0,qy=0,qz=0,qw=1,X=1,Y=2,Z=3,
+            Markers=[SimpleNamespace(Id=mid,X=1,Y=2,Z=3,IsTrack=mid!=2) for mid in (1,2,3)])
+        rigid = source._rigid_map(SimpleNamespace(rigidBodys=[body],markers=[]))["8"]
+        self.assertEqual(rigid["markers"],[[1,2,3],None,[1,2,3]])
+        self.assertEqual(rigid["marker_source"],"rigid-owned-markers")
+
+    def test_explicit_owner_and_missing_association_diagnostics(self):
+        source = MocapSource()
+        source.rigids,source.names=[8],{8:"三角铁"}
+        body = SimpleNamespace(Id=8,IsTrack=True,qx=0,qy=0,qz=0,qw=1,X=1,Y=2,Z=3)
+        raw = SimpleNamespace(rigidBodys=[body],markers=[
+            SimpleNamespace(Id=501,RigidBodyId=8,MarkerIndex=2,X=10,Y=20,Z=30)])
+        rigid=source._rigid_map(raw)["8"]
+        self.assertEqual(rigid["markers"],[None,None,[10,20,30]])
+        self.assertEqual(rigid["marker_source"],"explicit-owner")
+        rigid=source._rigid_map(SimpleNamespace(rigidBodys=[body],markers=[SimpleNamespace(Id=123,X=1,Y=2,Z=3)]))["8"]
+        self.assertTrue(rigid["track"])
+        self.assertNotIn("markers",rigid)
+        self.assertEqual(rigid["marker_diagnostics"]["source"],"unassociated")
+        self.assertEqual(rigid["marker_diagnostics"]["raw_ids"],[123])
+
     def test_matching_and_marker_scope(self):
         self.assertTrue(display_only(" 三角铁 "))
         self.assertFalse(display_only("三角铁工装2"))
