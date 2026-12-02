@@ -205,6 +205,7 @@ def build_output(old_job_dir, out_job_dir, new_T_head_cam0, new_offset_ms, old_o
 
 
 def main():
+    raise SystemExit("Legacy hardcoded calibration is disabled. Use: python -m app.recalibrate_delivery SOURCE --calibration JSON --out NEW_DIRECTORY")
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("old_job_dir", type=Path)

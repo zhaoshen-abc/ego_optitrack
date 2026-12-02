@@ -186,6 +186,7 @@ class Recorder(object):
         with self.lock:
             if self.mode != "idle":
                 raise RuntimeError("正在录制中")
+            handeye.active_id()
             job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled", device)
             root = os.path.join(config.EPISODES_DIR, job_slug, eid)
             for sub in ("rgb", "hand_gt", "head_pose", "calibration", "alignment",

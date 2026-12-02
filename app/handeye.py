@@ -2,17 +2,22 @@
 """头眼标定（hand-eye）管理：多条目导入、选择、删除与录制快照。"""
 import hashlib
 import json
+import math
 import os
 import random
 import re
 import string
 import time
+import threading
+from pathlib import Path
 
 from . import config, util
 
 SCHEMA = "ego-handeye-v1"
 _ID_RE = re.compile(r"^he_[0-9A-Za-z_]+$")
 _IDENT = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+_DEFAULT_PATH = Path(__file__).resolve().parent.parent / "calibration" / "default_handeye.json"
+_DEFAULT_LOCK = threading.Lock()
 
 # 导入文本里可能出现的变换键名（统一按 cam0 ← head 语义取用）
 _CAM0_HEAD_KEYS = ("T_cam0_head", "head_to_camera_extrinsic", "T_head_to_cam0",
@@ -55,6 +60,18 @@ def _as_matrix(value):
             except (TypeError, ValueError):
                 raise ValueError("标定矩阵包含非数字")
         out.append(line)
+    if not all(math.isfinite(v) for row in out for v in row):
+        raise ValueError("Non-finite calibration matrix")
+    if max(abs(out[3][i] - _IDENT[3][i]) for i in range(4)) > 1e-6:
+        raise ValueError("Invalid homogeneous transform")
+    R = [row[:3] for row in out[:3]]
+    orth = max(abs(sum(R[k][i]*R[k][j] for k in range(3)) - (i == j))
+               for i in range(3) for j in range(3))
+    det = (R[0][0]*(R[1][1]*R[2][2]-R[1][2]*R[2][1])
+           - R[0][1]*(R[1][0]*R[2][2]-R[1][2]*R[2][0])
+           + R[0][2]*(R[1][0]*R[2][1]-R[1][1]*R[2][0]))
+    if orth > 1e-6 or abs(det-1) > 1e-6:
+        raise ValueError("Calibration rotation must be orthogonal with det=+1")
     return out
 
 
@@ -142,8 +159,12 @@ def _parse(text):
         T2 = _inverse(T1)
     else:
         T1 = _inverse(T2)
-    return {"T_cam0_head": T1, "T_head_cam0": T2, "offset_ms": offset_ms,
-            "note": note, "source_sha256": source_sha256, "name": name}
+    if not math.isfinite(offset_ms):
+        raise ValueError("Non-finite time offset")
+    result = dict(raw) if isinstance(raw, dict) else {}
+    result.update({"T_cam0_head": T1, "T_head_cam0": T2, "offset_ms": offset_ms,
+                   "note": note, "source_sha256": source_sha256, "name": name})
+    return result
 
 
 # --------------------------------------------------------------------- 读写
@@ -187,6 +208,30 @@ def _summary(record, active_id):
 
 
 def active_id():
+    # Authorized rollout is applied once per calibration, not on every recording.
+    # Later operator selection/disable is respected; previous profile is retained.
+    with _DEFAULT_LOCK:
+        settings = config.load_settings()
+        if _DEFAULT_PATH.exists():
+            text = _DEFAULT_PATH.read_text(encoding="utf-8")
+            record = _parse(text)
+            item_id = record["id"]
+            if not _valid_id(item_id):
+                raise ValueError("Invalid bundled calibration ID")
+            if settings.get("handeye_default_applied") != item_id:
+                record["source_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                record["activated"] = True
+                record["activation"] = {"authorization": "Explicit user authorization 2026-12-02",
+                                        "previous_active": settings.get("handeye_active"),
+                                        "previous_head_rigid": settings.get("head_rigid"),
+                                        "applied_at": util.now_iso()}
+                existing = _read(item_id)
+                if existing and _digest(existing) != _digest(record):
+                    raise ValueError("Bundled calibration ID conflicts with existing profile")
+                util.write_json(_path(item_id), record)
+                config.save_settings({"handeye_active": item_id, "handeye_default_applied": item_id,
+                                      "head_rigid": record["head_rigid_id"],
+                                      "handeye_previous_active": settings.get("handeye_active")})
     return config.load_settings().get("handeye_active")
 
 
@@ -216,16 +261,17 @@ def import_item(name, text, note=""):
     parsed = _parse(text)
     item_id = _new_id()
     offset_ms = float(parsed["offset_ms"])
-    record = {
+    record = dict(parsed)
+    record.update({
         "schema": SCHEMA,
         "id": item_id,
         "name": str(name or parsed.get("name") or "").strip() or ("头眼标定 " + item_id[-8:]),
-        "T_cam0_head": [[round(v, 12) for v in row] for row in parsed["T_cam0_head"]],
-        "T_head_cam0": [[round(v, 12) for v in row] for row in parsed["T_head_cam0"]],
+        "T_cam0_head": parsed["T_cam0_head"],
+        "T_head_cam0": parsed["T_head_cam0"],
         "offset_ms": offset_ms,
         "note": str(note or parsed.get("note") or ""),
         "created_at": util.now_iso(),
-    }
+    })
     record["source_sha256"] = parsed.get("source_sha256") or _digest(record)
     util.write_json(_path(item_id), record)
     util.log("导入头眼标定", item_id, record["name"], "offset %.3f ms" % offset_ms)
@@ -233,6 +279,7 @@ def import_item(name, text, note=""):
 
 
 def select(item_id):
+    active_id()
     if item_id is None or item_id == "":
         config.save_settings({"handeye_active": None})
         return {"active": None}

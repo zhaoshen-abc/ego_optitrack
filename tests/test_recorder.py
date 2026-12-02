@@ -50,6 +50,7 @@ class RecorderTests(unittest.TestCase):
             with patch.object(config, "EPISODES_DIR", directory), \
                     patch.object(config, "ensure_dirs"), \
                     patch.object(config, "load_settings", return_value=settings), \
+                    patch("app.handeye.active_id", return_value=None), \
                     patch("app.handeye.snapshot_to", return_value=None), \
                     patch("app.postprocess.enqueue", return_value={"state": "queued"}) as enqueue, \
                     patch("app.analysis.analyze_session", return_value="pass") as analysis:
