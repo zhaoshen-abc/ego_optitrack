@@ -1,5 +1,6 @@
 import ctypes as C
 import unittest
+import threading
 from unittest.mock import MagicMock, patch
 
 from app.sensors.camera import CameraSource, CamEncoder
@@ -7,6 +8,29 @@ from app import config
 
 
 class CameraTests(unittest.TestCase):
+    def test_preview_throttle_never_throttles_recording(self):
+        recorder = MagicMock(capturing=True)
+        with patch("app.sensors.camera.RECORDER", recorder), \
+                patch("app.sensors.camera.Hub.clients", [object()]), \
+                patch("app.sensors.camera.time.monotonic", side_effect=[1., 1.01, 1.3]):
+            encoder = CamEncoder(0)
+            for fid in range(3):
+                encoder.submit(b"\xff\xd8raw", fid, fid, float(fid))
+            self.assertEqual(recorder.enqueue_sample.call_count, 3)
+            self.assertEqual(len(encoder.queue), 1)
+            self.assertEqual(encoder.queue[0][1], 2)
+
+    def test_preview_lock_contention_does_not_block_sdk_submission(self):
+        recorder = MagicMock(capturing=True)
+        lock = threading.Lock()
+        lock.acquire()
+        with patch("app.sensors.camera.RECORDER", recorder), patch("app.sensors.camera.Hub.lock", lock):
+            encoder = CamEncoder(0)
+            encoder.submit(b"\xff\xd8raw", 1, 1, 1.)
+            self.assertFalse(encoder.queue)
+            recorder.enqueue_sample.assert_called_once()
+        lock.release()
+
     def test_raw_recording_does_not_wait_for_preview(self):
         recorder = MagicMock()
         with patch("app.sensors.camera.RECORDER", recorder), \

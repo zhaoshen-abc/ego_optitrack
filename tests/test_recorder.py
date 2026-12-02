@@ -33,6 +33,9 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(r.io_stats["source_frame_id_gaps"]["camera0"], 1)
         self.assertEqual(r.io_stats["accepted"]["camera0"], 2)
         self.assertEqual(r.io_stats["overflow"]["camera0"], 1)
+        self.assertEqual(r.io_stats["camera_bytes"]["camera0"], 8)
+        self.assertEqual(r.io_stats["write_attempts"]["camera0"], 2)
+        self.assertIn("camera0", r.io_stats["max_write_ms_by_source"])
         r.mode = "idle"
 
     def test_number_not_reused_after_directory_deleted(self):

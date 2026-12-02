@@ -112,6 +112,7 @@ class Recorder(object):
     @staticmethod
     def _new_io_stats():
         return {"accepted": {}, "overflow": {}, "queue_peak": 0,
+                "camera_bytes": {}, "write_attempts": {}, "worker_failures": {}, "max_write_ms_by_source": {},
                 "source_frame_id_gaps": {}, "source_frame_id_resets": {}, "last_source_frame_id": {},
                 "max_queue_wait_ms": 0.0, "max_write_ms": 0.0}
 
@@ -134,6 +135,9 @@ class Recorder(object):
                 self.write_queue.put_nowait((self.epoch, kind, args, time.perf_counter()))
                 accepted = self.io_stats["accepted"]
                 accepted[label] = accepted.get(label, 0) + 1
+                if kind == "camera":
+                    sizes = self.io_stats["camera_bytes"]
+                    sizes[label] = sizes.get(label, 0) + len(args[1])
                 self.io_stats["queue_peak"] = max(self.io_stats["queue_peak"], self.write_queue.qsize())
             except queue.Full:
                 overflow = self.io_stats["overflow"]
@@ -144,14 +148,24 @@ class Recorder(object):
         while True:
             epoch, kind, args, enqueued_at = self.write_queue.get()
             started = time.perf_counter()
+            label = "camera%d" % args[0] if kind == "camera" else (args[0] if kind == "imu" else kind)
+            failed = False
             try:
                 if epoch == self.epoch:
                     getattr(self, "add_" + kind)(*args)
             except Exception as error:
+                failed = True
                 self.last_error = "Recording write failure: %s" % error
                 util.log(self.last_error)
             finally:
                 with self.ingress_lock:
+                    counts = self.io_stats["write_attempts"]
+                    counts[label] = counts.get(label, 0) + 1
+                    if failed:
+                        failures = self.io_stats["worker_failures"]
+                        failures[label] = failures.get(label, 0) + 1
+                    timings = self.io_stats["max_write_ms_by_source"]
+                    timings[label] = max(timings.get(label, 0.0), (time.perf_counter()-started)*1000)
                     self.io_stats["max_queue_wait_ms"] = max(self.io_stats["max_queue_wait_ms"], (started-enqueued_at)*1000)
                     self.io_stats["max_write_ms"] = max(self.io_stats["max_write_ms"], (time.perf_counter()-started)*1000)
                 self.write_queue.task_done()

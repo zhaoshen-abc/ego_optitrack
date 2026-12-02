@@ -284,10 +284,11 @@ def point(row, require_confidence=True):
 
 
 def load_mocap(root, meta, cfg, warnings):
+    from .workload import idle_batches
     np, _ = libraries()
     rows = []
     with open(root/"mocap/frames.jsonl", encoding="utf-8") as f:
-        for line in f:
+        for line in idle_batches(f):
             if line.strip():
                 rows.append(json.loads(line))
     if not rows:
@@ -315,13 +316,13 @@ def load_mocap(root, meta, cfg, warnings):
                 raise ValueError("Configure head_rigid_id; no unique named tracked head")
             head_id = candidates[0]
             warnings.append("Head binding corrected by unique recorded name to ID " + str(head_id))
-    head = [point((r.get("rigids") or {}).get(str(head_id), {"track": False})) for r in rows]
+    head = [point((r.get("rigids") or {}).get(str(head_id), {"track": False})) for r in idle_batches(rows)]
     hp, hq = np.stack([x[0] for x in head]), np.stack([x[1] for x in head])
     hv = np.asarray([x[2] and x[3] for x in head])
     layouts, lookup = {}, {"left": [], "right": []}
     repeated = {"left": 0, "right": 0}
     previous = {}
-    for row in rows:
+    for row in idle_batches(rows):
         found = {}
         for hand in row.get("hands") or []:
             name = str(hand.get("name", "")).lower()
@@ -364,12 +365,13 @@ def load_mocap(root, meta, cfg, warnings):
     for side, records in lookup.items():
         # SDK-derived endpoints can have zero confidence despite usable coordinates.
         # Preserve coordinates separately from the measured-confidence mask.
-        values = [[point(r.get(i, {"track": False}), require_confidence=False) for i, _ in layout] for r in records]
+        values = [[point(r.get(i, {"track": False}), require_confidence=False) for i, _ in layout] for r in idle_batches(records)]
         hands[side] = (np.array([[x[0] for x in f] for f in values]),
                        np.array([[x[1] for x in f] for f in values]),
                        np.array([[x[2] for x in f] for f in values]),
                        np.array([[x[3] for x in f] for f in values]),
-                       np.array([[point(r.get(i, {"track": False}))[2] and r.get(i, {}).get("confidence") is not None for i, _ in layout] for r in records]),
+                       np.array([[x[2] and r.get(i, {}).get("confidence") is not None and r[i]["confidence"] > 0
+                                  for x, (i, _) in zip(points, layout)] for r, points in idle_batches(zip(records, values))]),
                        np.array([[r.get(i, {}).get("confidence") is not None for i, _ in layout] for r in records]))
     links = []
     for finger in ("thumb", "index", "middle", "ring", "pinky"):
@@ -393,6 +395,8 @@ def load_mocap(root, meta, cfg, warnings):
 
 
 def dataset(f, name, value, dtype=None):
+    from .workload import wait_for_capture_idle
+    wait_for_capture_idle()
     np, h5py = libraries()
     if isinstance(value, str) or (isinstance(value, list) and (not value or isinstance(value[0], str))):
         return f.create_dataset(name, data=value, dtype=h5py.string_dtype("utf-8"))
@@ -591,6 +595,8 @@ def encode_video(root, out, camera, selected, name, fps):
 
 def convert_session(root, destination, patch=None, progress=None, source_origin=None):
     """Build in a sibling staging directory, publish only a complete manifest."""
+    from .workload import wait_for_capture_idle
+    wait_for_capture_idle()
     np, h5py = libraries()
     root, destination = Path(root).resolve(), Path(destination).resolve()
     if root.is_file():
