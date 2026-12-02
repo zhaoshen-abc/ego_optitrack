@@ -13,6 +13,7 @@ import tempfile
 DEFAULTS = {
     "preserve_recording": True,
     "unified_directory": False,
+    "compact_directory": False,
     "enabled": True,
     "primary_camera": 0,
     "camera_names": {"0": "CAMERA_HEAD_STEREO_FISHEYE_0",
@@ -606,6 +607,8 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
             return convert_session(extracted, destination, patch, progress, str(root))
     origin = source_origin or str(root)
     cfg = configuration(patch if patch is not None else read_json(root/"calibration/delivery_config.json", {}))
+    if cfg["compact_directory"] and (destination != root or not cfg["unified_directory"]):
+        raise ValueError("Compact publication requires an in-place unified recording")
     if (destination == root or root in destination.parents) and not cfg["unified_directory"]:
         raise ValueError("Delivery output must be outside the original session")
     if destination.exists() and not cfg["unified_directory"]:
@@ -728,10 +731,15 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 warnings.append("English task instructions missing in episode %04d" % number)
             if not any(subs):
                 warnings.append("L2 action/subtask annotations not supplied in episode %04d" % number)
-            episode = {"directory": out.name, "start_ns": lo, "end_ns": hi,
+            episode = {"directory": destination.name if cfg["unified_directory"] else out.name, "start_ns": lo, "end_ns": hi,
                        "primary_frames": len(selected), "imu_rows": b-a, "cameras": {}}
+            if cfg["compact_directory"]:
+                episode["recording_metadata"] = meta
+                episode["imu_processing"] = imu_report
+                episode["quality"] = read_json(root/"quality/quality_report.json", {})
             manifest = []
-            with h5py.File(out/("episode_data.hdf5" if cfg["unified_directory"] else out.name+".hdf5"), "w") as f:
+            hdf_name = (destination.name if destination.name.startswith("episode_") else "episode_data")+".hdf5" if cfg["compact_directory"] else ("episode_data.hdf5" if cfg["unified_directory"] else out.name+".hdf5")
+            with h5py.File(out/hdf_name, "w") as f:
                 f.attrs["delivery_schema"] = "ego-delivery-v1"
                 f.attrs["strict_compliant"] = False
                 basic = {"data_source": cfg["data_source"], "embodiment": cfg["embodiment"],
@@ -812,12 +820,13 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     (out/"rgb").mkdir(exist_ok=True)
                     source = root/("rgb/cam%d.avi" % i)
                     if cfg["unified_directory"]:
-                        rel = "rgb/cam%d.avi" % i
+                        rel = "rgb/"+name+".avi" if cfg["compact_directory"] else "rgb/cam%d.avi" % i
                         try:
                             os.link(source, out/rel)
                         except OSError:
                             shutil.copyfile(source, out/rel)
                         dataset(f, "video_link/"+name, rel)
+                        manifest.append({"file": rel, "source_camera": i, "frames": len(chosen)})
                     elif cfg["video_format"] == "mp4":
                         # MP4 模式：每相机一个视频，不提取逐帧图像
                         encode_video(root, out, i, chosen, name, basic["fps"])
@@ -872,7 +881,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                             mats[:,:3,:3], mats[:,:3,3] = qmatrix(cq), cp
                             dataset(f, "camera_extrinsics/"+name, world @ mats @ camera_head @ t_cam0_camera, "float64")
                     source_ref = origin+"!/rgb/cam%d.avi" % i if source_origin else str(source)
-                    episode["cameras"][name] = {"frames": len(chosen), "source_video": source_ref,
+                    episode["cameras"][name] = {"frames": len(chosen), "source_video": rel if cfg["compact_directory"] else source_ref,
                                                        "source_frame_indices": chosen.tolist()}
                 dataset(f, "meta_info/frame_name", frame_names)
                 f["meta_info/has_undistorted_frame"][()] = "frame" in f and len(f["frame"]) == len(frame_names)
@@ -923,7 +932,45 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
         documentation = Path(__file__).resolve().parent.parent/"POSTPROCESSING.md"
         if documentation.is_file():
             shutil.copyfile(documentation, staging/"FORMAT.md")
-        if cfg["unified_directory"]:
+        if cfg["compact_directory"]:
+            from .layout import state_root
+            from . import episodes
+            state = state_root(root)
+            state.mkdir(parents=True, exist_ok=True)
+            for file in root.rglob("*.json"):
+                relative = file.relative_to(root)
+                if relative.parts[0] == ".tos_checkpoints":
+                    continue
+                target_file = state/relative
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target_file)
+            timestamp_file = state/"rgb/frame_timestamps.json"
+            timestamps = read_json(timestamp_file, {})
+            for camera in timestamps.get("cameras", []):
+                camera["video"] = cfg["camera_names"][str(camera["camera"])]+".avi"
+            write_json(timestamp_file, timestamps)
+            # Only the validated payload survives; application state is not uploaded.
+            for name in ("calibration", "processing_report.json", "source_metadata.json", "delivery_config.json", "FORMAT.md"):
+                file = staging/name
+                if file.is_dir():
+                    shutil.rmtree(file)
+                elif file.exists():
+                    file.unlink()
+            write_json(state/"processing_report.json", report)
+            backup = root.with_name(root.name+".raw-backup")
+            with episodes.CACHE_LOCK:
+                entry = episodes.CACHE.pop((root.parent.name, root.name), None)
+                if entry:
+                    for camera in entry["cams"]:
+                        camera["fh"].close()
+                os.replace(root, backup)
+                try:
+                    os.replace(staging, root)
+                except BaseException:
+                    os.replace(backup, root)
+                    raise
+            shutil.rmtree(backup)
+        elif cfg["unified_directory"]:
             # Publish derived files only; raw streams remain authoritative and unchanged.
             for file in sorted(staging.rglob("*")):
                 if not file.is_file():

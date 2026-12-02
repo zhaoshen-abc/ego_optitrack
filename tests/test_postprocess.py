@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from app import config, postprocess
+from app.layout import control_path
 from test_delivery import fixture
 
 
@@ -39,7 +40,7 @@ class JobTests(unittest.TestCase):
                 result = postprocess.wait(root, timeout=10)
                 self.assertEqual(result["state"], "completed")
                 self.assertTrue(Path(result["output"]).is_dir())
-                meta = json.loads((root/"metadata.json").read_text())
+                meta = json.loads(control_path(root, "metadata.json").read_text())
                 self.assertEqual(meta["review"]["status"], "valid")
 
     def test_failure_persisted_and_retry(self):

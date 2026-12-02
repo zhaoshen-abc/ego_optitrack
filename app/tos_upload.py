@@ -7,6 +7,7 @@ import threading
 import time
 
 from . import config, util
+from .layout import control_path, state_root, compact
 
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ego-tos-upload")
 _LOCK = threading.RLock()
@@ -22,14 +23,47 @@ def busy(output):
 
 
 def status(output):
-    return util.read_json(str(Path(output) / _STATE), {}) or {}
+    return util.read_json(str(control_path(output, _STATE)), {}) or {}
+
+
+def payload_files(directory):
+    directory = Path(directory)
+    if compact(directory):
+        files = list(directory.glob("episode_*.hdf5"))
+        if len(files) != 1:
+            raise ValueError("Expected exactly one delivery HDF5")
+        files += [directory/name for name in ("images_manifest.json", "source_manifest.json", "validation_report.json")]
+        files += list((directory/"rgb").glob("CAMERA_*.avi"))
+        files += list((directory/"imu").glob("IMU_*.csv"))
+        if not all(file.is_file() for file in files) or not list((directory/"imu").glob("IMU_*.csv")):
+            raise ValueError("Incomplete delivery payload")
+        if set(files) != {p for p in directory.rglob("*") if p.is_file()}:
+            raise ValueError("Unexpected file in final delivery directory")
+        if any(file.is_symlink() or directory.resolve() not in file.resolve().parents for file in files):
+            raise ValueError("Unsafe delivery file")
+        from .validation import validate_episode
+        if validate_episode(directory)["errors"]:
+            raise ValueError("Delivery validation failed; refusing upload")
+        return sorted(files)
+    return sorted(p for p in directory.rglob("*") if p.is_file() and not p.is_symlink()
+                  and p.relative_to(directory).parts[0] != _CHECKPOINTS
+                  and not p.name.endswith(".tmp")
+                  and p.relative_to(directory).as_posix() not in (_STATE, "processing.json", "recording_identity.json"))
+
+
+def digest(file):
+    result = hashlib.sha256()
+    with open(file, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
 
 
 def enqueue(output):
     if not config.TOS_ENABLED:
         return {"state": "disabled"}
     output = str(Path(output).resolve())
-    if not (Path(output) / "processing_report.json").is_file():
+    if not compact(output) and not (Path(output) / "processing_report.json").is_file():
         raise ValueError("Only fully published delivery directories can be uploaded")
     with _LOCK:
         future = _FUTURES.get(output)
@@ -37,10 +71,13 @@ def enqueue(output):
             return status(output)
         saved = status(output)
         if saved.get("state") == "completed":
-            return saved
+            files = payload_files(output)
+            hashes = {p.relative_to(output).as_posix(): digest(p) for p in files}
+            if hashes == saved.get("uploaded_hashes"):
+                return saved
         if not saved:
             directory = Path(output)
-            identity = util.read_json(str(directory/"metadata.json"), {}) or {}
+            identity = util.read_json(str(control_path(directory, "metadata.json")), {}) or {}
             saved = {"bucket": config.TOS_BUCKET, "region": config.TOS_REGION,
                      "session_uuid": identity.get("session_uuid"),
                      "endpoint": config.TOS_ENDPOINT,
@@ -48,14 +85,14 @@ def enqueue(output):
                                                       directory.parent.name, directory.name))),
                      "uploaded": [], "queued_at": util.now_iso()}
         saved.update(state="queued", error=None)
-        util.write_json(str(Path(output) / _STATE), saved)
+        util.write_json(str(control_path(output, _STATE)), saved)
         _FUTURES[output] = _POOL.submit(_run, output, saved)
         return dict(saved)
 
 
 def _run(output, saved):
     directory = Path(output)
-    path = str(directory / _STATE)
+    path = str(control_path(directory, _STATE))
     job = dict(saved, state="running", started_at=util.now_iso())
     client = None
     try:
@@ -68,27 +105,27 @@ def _run(output, saved):
                                  connection_time=10, socket_timeout=60, max_retry_count=3)
         if job.get("session_uuid"):
             identity = {"session_uuid": job["session_uuid"]}
-            key = job["prefix"] + "/recording_identity.json"
-            util.write_json(str(directory/"recording_identity.json"), identity)
+            is_compact = compact(directory)
+            key = job["prefix"] + ("/source_manifest.json" if is_compact else "/recording_identity.json")
+            content = (directory/"source_manifest.json").read_bytes() if is_compact else json.dumps(identity).encode("utf-8")
             try:
-                client.put_object(job["bucket"], key, content=json.dumps(identity).encode("utf-8"),
+                client.put_object(job["bucket"], key, content=content,
                                   forbid_overwrite=True)
             except Exception as error:
                 if getattr(error, "status_code", None) != 409:
                     raise
                 remote = json.loads(client.get_object(job["bucket"], key).read())
+                if is_compact:
+                    remote = {"session_uuid": remote.get("recording_metadata", {}).get("session_uuid")}
                 if remote != identity:
                     raise ValueError("Cloud episode belongs to a different recording; refusing overwrite")
-        files = sorted(p for p in directory.rglob("*") if p.is_file()
-                       and not p.is_symlink()
-                       and p.relative_to(directory).parts[0] != _CHECKPOINTS
-                       and not p.name.endswith(".tmp")
-                       and p.relative_to(directory).as_posix() not in (_STATE, "processing.json", "recording_identity.json"))
-        uploaded = set(job.get("uploaded", []))
+        files = payload_files(directory)
+        hashes = {p.relative_to(directory).as_posix(): digest(p) for p in files}
+        uploaded = {name for name, value in hashes.items() if job.get("uploaded_hashes", {}).get(name) == value}
         job.update(files_total=len(files), files_done=len(uploaded),
                    uri="tos://" + job["bucket"] + "/" + job["prefix"] + "/")
         util.write_json(path, job)
-        checkpoints = directory / _CHECKPOINTS
+        checkpoints = (state_root(directory) if compact(directory) else directory) / _CHECKPOINTS
         checkpoints.mkdir(exist_ok=True)
         for file in files:
             relative = file.relative_to(directory).as_posix()
@@ -102,13 +139,16 @@ def _run(output, saved):
                     client.upload_file(bucket=job["bucket"], key=key, file_path=str(file),
                                        task_num=2, enable_checkpoint=True,
                                        checkpoint_file=str(checkpoints / hashlib.sha256(
-                                           key.encode("utf-8")).hexdigest()))
+                                           (key+hashes[relative]).encode("utf-8")).hexdigest()))
                     break
                 except Exception:
                     if attempt == 2:
                         raise
                     time.sleep(2 ** attempt)
             uploaded.add(relative)
+            if digest(file) != hashes[relative]:
+                raise ValueError("Delivery file changed during upload; retry required")
+            job.setdefault("uploaded_hashes", {})[relative] = hashes[relative]
             job.update(uploaded=sorted(uploaded), files_done=len(uploaded))
             util.write_json(path, job)
         job.update(state="completed", current_file=None, finished_at=util.now_iso())
@@ -135,17 +175,16 @@ def recover():
     if not config.TOS_ENABLED:
         return 0
     count = 0
-    outputs = list((Path(config.EXPORT_DIR) / "deliveries").glob("*/*"))
-    outputs.extend(Path(config.EPISODES_DIR).glob("*/*"))
+    outputs = list(Path(config.EPISODES_DIR).glob("*/*"))
     for output in outputs:
         if not output.is_dir() or ".staging-" in output.name:
             continue
         saved = status(output)
-        processing = util.read_json(str(output/"processing.json"), {}) or {}
+        processing = util.read_json(str(control_path(output, "processing.json")), {}) or {}
         if processing.get("state") in ("queued", "running"):
             continue
         # Only complete exports can be uploaded; partial conversions are ignored.
-        if saved or (output / "processing_report.json").is_file():
+        if compact(output) or saved or (output / "processing_report.json").is_file():
             if saved.get("state") != "completed":
                 enqueue(output)
                 count += 1

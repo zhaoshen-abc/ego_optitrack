@@ -6,6 +6,8 @@ from pathlib import Path
 import threading
 import time
 import uuid
+import shutil
+from .layout import control_path, compact
 
 from . import config, util
 
@@ -22,7 +24,7 @@ def session_guard():
 
 
 def status(root):
-    result = util.read_json(os.path.join(str(root), "processing.json"), {}) or {}
+    result = util.read_json(str(control_path(root, "processing.json")), {}) or {}
     if result.get("output"):
         from . import tos_upload
         result["upload"] = tos_upload.status(result["output"])
@@ -38,6 +40,12 @@ def busy(root):
 def enqueue(root, patch=None):
     root = str(Path(root).resolve())
     with _LOCK:
+        if compact(root):
+            if patch:
+                raise ValueError("Raw capture has been compacted; cannot rerun raw conversion")
+            from . import tos_upload
+            tos_upload.enqueue(root)
+            return status(root)
         meta = util.read_json(os.path.join(root, "metadata.json"), {})
         if meta.get("data_status") != "recorded":
             raise ValueError("Only finalized recorded episodes can be queued")
@@ -101,7 +109,7 @@ def _run(root, request):
                        warnings=["Delivery disabled by configuration"])
         else:
             output = root
-            cfg.update(unified_directory=True, preserve_recording=True, video_format="avi")
+            cfg.update(unified_directory=True, compact_directory=True, preserve_recording=True, video_format="avi")
             from . import tos_upload
             if tos_upload.busy(output):
                 raise RuntimeError("Upload is active; retry processing after it finishes")
@@ -118,6 +126,7 @@ def _run(root, request):
                 util.write_json(path, job)
 
             report = convert_session(root, output, cfg, progress)
+            path = str(control_path(root, "processing.json"))
             job.update(state="completed", stage="finished", output=output,
                        warnings=report["warnings"], episodes=len(report["episodes"]),
                        strict_compliant=report["strict_compliant"])
@@ -134,6 +143,7 @@ def _run(root, request):
                    warnings=["交付后处理失败：" + str(error)])
         util.log("Episode 交付后处理失败（质检已完成）", Path(root).name, repr(error))
     finally:
+        path = str(control_path(root, "processing.json"))
         job.update(finished_at=util.now_iso(),
                    elapsed_seconds=round(time.monotonic() - started, 3))
         util.write_json(path, job)
@@ -143,6 +153,12 @@ def _run(root, request):
 def recover():
     """Retry jobs persisted as queued/running after an interrupted server."""
     count = 0
+    for backup in Path(config.EPISODES_DIR).glob("*/*.raw-backup"):
+        target = backup.with_name(backup.name[:-len(".raw-backup")])
+        if not target.exists():
+            os.replace(backup, target)
+        elif compact(target):
+            shutil.rmtree(backup)
     from . import tos_upload
     tos_upload.recover()
     if not os.path.isdir(config.EPISODES_DIR):
@@ -156,9 +172,12 @@ def recover():
             if not os.path.isdir(root):
                 continue
             saved = status(root)
-            meta = util.read_json(os.path.join(root, "metadata.json"), {})
+            meta = util.read_json(str(control_path(root, "metadata.json")), {})
             if saved.get("state") in ("queued", "running") and meta.get("data_status") == "recorded":
-                enqueue(root, saved.get("config"))
+                if compact(root):
+                    saved.update(state="completed", stage="finished", output=root)
+                    util.write_json(str(control_path(root, "processing.json")), saved)
+                enqueue(root, None if compact(root) else saved.get("config"))
                 count += 1
     return count
 

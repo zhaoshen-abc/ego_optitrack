@@ -1272,6 +1272,7 @@ async function exportDelivery(job, eid) {
       r = await API("/api/episodes/" + job + "/" + eid + "/delivery");
     }
     if (r.state === "failed") throw new Error(r.error || "后处理失败");
+    if (r.delivery_error) throw new Error(r.delivery_error);
     if (r.state !== "completed") throw new Error("无法确认后处理完成，请查看状态");
     toast("后处理完成：" + (r.output || "仅质检") + (r.warnings && r.warnings.length ? "（有待核验项）" : ""));
     loadEpisodes();

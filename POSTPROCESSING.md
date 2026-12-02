@@ -300,22 +300,23 @@ New live recordings use one directory locally and in TOS:
 
 ```text
 data/episodes/<task>/episode_000001_YYYYMMDDTHHMMSS_<device>/
-  metadata.json
-  episode_data.hdf5
-  rgb/cam0.avi ... cam3.avi
-  rgb/frame_timestamps.json
-  mocap/frames.jsonl
-  mocap/imu.jsonl
+  episode_000001_YYYYMMDDTHHMMSS_<device>.hdf5
+  rgb/CAMERA_HEAD_STEREO_FISHEYE_0.avi
+  rgb/CAMERA_HEAD_STEREO_FISHEYE_1.avi
+  rgb/CAMERA_HEAD_MONO_FISHEYE_3.avi
+  rgb/CAMERA_HEAD_MONO_FISHEYE_2.avi
   imu/IMU_HEAD_0.csv
-  calibration/
-  quality/
-  processing_report.json
-  source_metadata.json
+  images_manifest.json
+  source_manifest.json
+  validation_report.json
 ```
 
 TOS mirrors this directory under `ego_optitrack/deliveries/<task>/<episode>/`.
-Local queue/checkpoint files are excluded. UUID stays in metadata and the cloud
-identity marker, not in a directory layer. Episode counters persist across deletion.
+There are nine payload files for four cameras. `metadata.json` is NOT a payload
+file: metadata is embedded in `source_manifest.json`. Local page metadata, quality,
+replay indexes and upload checkpoints live under `data/.episode_state/<task>/<episode>`
+and are never uploaded. UUID stays inside the source manifest, not in an extra file
+or directory layer. Episode counters persist across deletion.
 Existing local exports and cloud objects are not automatically moved or deleted.
 
 Live postprocessing retains every recorded camera frame and generates one HDF5.
@@ -323,8 +324,13 @@ Live postprocessing retains every recorded camera frame and generates one HDF5.
 `provenance/imu_support_valid` marks paired IMU support on the primary video grid.
 `provenance/missing_frames_before/<camera>` estimates internal camera gaps from
 hardware timestamps; it does not synthesize images. Original independent IMU
-measurements remain in `mocap/imu.jsonl`; the CSV is an interpolated paired view.
-The raw AVI is stored once and referenced directly, without re-encoding.
+measurements are temporary during conversion; the final CSV is an interpolated
+paired view. After successful validation/publication, raw JSONL and temporary
+capture files are removed. The AVI bytes are unchanged and renamed to standard
+camera names. Failure before publication retains raw capture for retry. Successful
+compaction is irreversible: raw conversion/realignment cannot be rerun afterwards;
+the existing final payload can be re-uploaded. Historical raw episodes can still
+be converted explicitly, but existing exports/cloud objects are not auto-migrated.
 Hardware timestamps, not constant-rate AVI playback duration, define timing.
 
 Raw MJPEG and sensor samples enter a bounded background write queue independently
@@ -332,6 +338,7 @@ of preview encoding/network delivery. Stop drains accepted writes before closing
 Queue overflow or write failure is persisted as `recording_error` and fails QC;
 hardware/SDK gaps still require hardware-side diagnosis. No zero-drop guarantee
 is made. Reprocessing is rejected during upload and republishes the completion
-report last. Test acquisition without concurrent exports/uploads when diagnosing
+payload atomically with a recoverable raw backup. Upload uses an explicit file
+allowlist and SHA-256 checkpoints. Test acquisition without concurrent exports/uploads when diagnosing
 USB or storage throughput. Deploy and restart the Windows collector to use this
 layout; changing this checkout does not update an already running collector.

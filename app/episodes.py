@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import threading
+import re
+from .layout import control_path, state_root
 
 from . import config, handeye, util
 
@@ -25,7 +27,7 @@ def _job_root(job_slug):
 
 
 def _meta_path(job_slug, eid):
-    return os.path.join(_episodes_root(), job_slug, eid, "metadata.json")
+    return str(control_path(_episode_root(job_slug, eid), "metadata.json"))
 
 
 def _locate_episode(eid):
@@ -35,7 +37,7 @@ def _locate_episode(eid):
     if not os.path.isdir(root):
         return None
     for name in os.listdir(root):
-        meta_path = os.path.join(root, name, eid, "metadata.json")
+        meta_path = _meta_path(name, eid)
         if os.path.isfile(meta_path):
             return name, meta_path
     return None
@@ -46,13 +48,11 @@ def _episode_root(job_slug, eid):
 
 
 def exists(job_slug, eid):
-    if not job_slug or not eid.startswith("episode_"):
+    if not job_slug or job_slug in (".", "..") or any(c in job_slug for c in "/\\"):
         return False
-    try:
-        int(eid[8:])
-    except (TypeError, ValueError):
+    if not isinstance(eid, str) or not re.fullmatch(r"episode_\d+(?:_\d{8}T\d{6}(?:_[\w-]+)?)?", eid):
         return False
-    return os.path.isfile(_meta_path(job_slug, eid))
+    return os.path.isdir(_episode_root(job_slug, eid)) and get_metadata(job_slug, eid) is not None
 
 
 def _scan():
@@ -66,9 +66,9 @@ def _scan():
         if not os.path.isdir(job_dir):
             continue
         for eid in sorted(os.listdir(job_dir)):
-            if not eid.startswith("episode_"):
+            if not eid.startswith("episode_") or eid.endswith(".raw-backup") or ".staging-" in eid:
                 continue
-            meta = util.read_json(_meta_path(job, eid), None)
+            meta = get_metadata(job, eid)
             if meta is None:
                 continue
             out.append((job, eid, meta, _episode_root(job, eid)))
@@ -102,13 +102,13 @@ def list_episodes(filters=None):
 def summary(job, eid, root, meta):
     # 后处理状态从 processing.json 读（没有就是未排队或 episode 太旧）
     proc = None
-    proc_path = os.path.join(str(root), "processing.json")
+    proc_path = str(control_path(root, "processing.json"))
     if os.path.isfile(proc_path):
         proc = util.read_json(proc_path, {}) or {}
     # TOS 上传状态从交付目录的 tos_upload.json 读
     upload_state = upload_done = upload_total = upload_error = None
     if proc and proc.get("output"):
-        up = util.read_json(os.path.join(str(proc["output"]), "tos_upload.json"), {}) or {}
+        up = util.read_json(str(control_path(proc["output"], "tos_upload.json")), {}) or {}
         if up:
             upload_state = up.get("state")
             upload_done = up.get("files_done")
@@ -143,7 +143,11 @@ def summary(job, eid, root, meta):
 
 
 def get_metadata(job, eid):
-    return util.read_json(_meta_path(job, eid), None)
+    meta = util.read_json(_meta_path(job, eid), None)
+    if meta is None:
+        manifest = util.read_json(os.path.join(_episode_root(job, eid), "source_manifest.json"), {}) or {}
+        meta = manifest.get("recording_metadata")
+    return meta
 
 
 def detail(job, eid):
@@ -154,23 +158,23 @@ def detail(job, eid):
     from .postprocess import status
     return {
         "metadata": meta,
-        "quality": util.read_json(os.path.join(root, "quality", "quality_report.json"), None),
-        "sync": util.read_json(os.path.join(root, "alignment", "sync_result.json"), None),
-        "calibration": util.read_json(os.path.join(root, "calibration", "camera_intrinsic.json"), None),
+        "quality": util.read_json(str(control_path(root, "quality/quality_report.json")), None),
+        "sync": util.read_json(str(control_path(root, "alignment/sync_result.json")), None),
+        "calibration": util.read_json(str(control_path(root, "calibration/camera_intrinsic.json")), None),
         "processing": status(root),
     }
 
 
 def timeline(job, eid):
     root = _episode_root(job, eid)
-    ts = util.read_json(os.path.join(root, "rgb", "frame_timestamps.json"), None)
+    ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
     if not ts or not ts.get("cameras"):
         return {"times": [], "head": [], "left": [], "right": []}
     cam0 = next((c for c in ts["cameras"] if c.get("camera") == 0), ts["cameras"][0])
     times = [f["t"] for f in cam0.get("timestamps") or []]
-    head = util.read_json(os.path.join(root, "head_pose", "head_pose.json"), {}) or {}
-    left = util.read_json(os.path.join(root, "hand_gt", "left_hand_pose.json"), {}) or {}
-    right = util.read_json(os.path.join(root, "hand_gt", "right_hand_pose.json"), {}) or {}
+    head = util.read_json(str(control_path(root, "head_pose/head_pose.json")), {}) or {}
+    left = util.read_json(str(control_path(root, "hand_gt/left_hand_pose.json")), {}) or {}
+    right = util.read_json(str(control_path(root, "hand_gt/right_hand_pose.json")), {}) or {}
     return {
         "times": times,
         "head": head.get("frames") or [],
@@ -188,7 +192,7 @@ def _episode_cache(job, eid):
         if cache_key in CACHE:
             return CACHE[cache_key]
         root = _episode_root(job, eid)
-        ts = util.read_json(os.path.join(root, "rgb", "frame_timestamps.json"), None)
+        ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
         if not ts:
             return None
         cams = []
@@ -197,7 +201,7 @@ def _episode_cache(job, eid):
             base = "cam%d" % i
             if os.path.isfile(os.path.join(root, "rgb", base + ".preview.idx.json")):
                 base += ".preview"
-            idx = util.read_json(os.path.join(root, "rgb", base + ".idx.json"), None)
+            idx = util.read_json(str(control_path(root, "rgb/" + base + ".idx.json")), None)
             if not idx:
                 continue
             frames = cam.get("timestamps") or []
@@ -205,7 +209,7 @@ def _episode_cache(job, eid):
             cams.append({
                 "camera": i,
                 "stream_name": cam.get("stream_name"),
-                "fh": open(os.path.join(root, "rgb", base + ".avi"), "rb"),
+                "fh": open(os.path.join(root, "rgb", cam.get("video") or base + ".avi"), "rb"),
                 "data_offset": idx["data_offset"],
                 "entries": idx["entries"],
                 "times": [frames[k]["t"] for k in range(n)],
@@ -252,7 +256,23 @@ def _mocap_frame(entry, t):
     info = _mocap_index(entry)
     k = _nearest(info["times"], t)
     if k is None:
-        return None
+        root = entry["root"]
+        rigids, hands = {}, []
+        for relative in ("head_pose/head_pose.json", "hand_gt/left_hand_pose.json", "hand_gt/right_hand_pose.json"):
+            data = util.read_json(str(control_path(root, relative)), {}) or {}
+            frames = data.get("frames") or []
+            index = _nearest([frame["t"] for frame in frames], t)
+            if index is not None and data.get("rigid_id") is not None:
+                frame = frames[index]
+                rigids[str(data["rigid_id"])] = {"p": frame.get("position"), "q": frame.get("quaternion"), "track": frame.get("valid", False)}
+        for side in ("left", "right"):
+            data = util.read_json(str(control_path(root, "hand_gt/"+side+"_hand_joints.json")), {}) or {}
+            frames = data.get("frames") or []
+            index = _nearest([frame["t"] for frame in frames], t)
+            if index is not None:
+                frame = frames[index]
+                hands.append({"name": side+"Hand", "track": frame.get("valid", False), "bones": frame.get("joints") or []})
+        return {"t": t, "frame": None, "rigids": rigids, "hands": hands} if rigids or hands else None
     try:
         with open(info["path"], "rb") as f:
             f.seek(info["offsets"][k])
@@ -375,6 +395,7 @@ def delete_episode(job, eid):
                 except Exception:
                     pass
         shutil.rmtree(root)
+        shutil.rmtree(state_root(root), ignore_errors=True)
     util.log("删除 Episode", job, eid)
     return {"episode_id": eid, "job_name": job}
 

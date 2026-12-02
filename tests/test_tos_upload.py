@@ -9,6 +9,37 @@ from app import config, postprocess, tos_upload, util
 
 
 class UploadTests(unittest.TestCase):
+    def test_compact_upload_exact_payload_and_changed_file_is_reuploaded(self):
+        from app.delivery import convert_session
+        from test_delivery import fixture
+        import shutil
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)/"episodes"/"task"/"episode_000001_20261202T113459_device"
+            fixture(output)
+            metadata = json.loads((output/"metadata.json").read_text())
+            metadata["session_uuid"] = "recording-one"
+            (output/"metadata.json").write_text(json.dumps(metadata))
+            timestamps = json.loads((output/"rgb/frame_timestamps.json").read_text())
+            for i in range(1,4):
+                for suffix in ("avi", "idx.json"):
+                    shutil.copyfile(output/("rgb/cam0."+suffix), output/("rgb/cam%d." % i+suffix))
+                timestamps["cameras"].append(dict(timestamps["cameras"][0], camera=i))
+            (output/"rgb/frame_timestamps.json").write_text(json.dumps(timestamps))
+            convert_session(output, output, {"unified_directory": True, "compact_directory": True})
+            expected = {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}
+            self.assertEqual(len(expected), 9)
+            tos_upload.enqueue(output)
+            self.assertEqual(tos_upload.wait(output, 10)["state"], "completed")
+            keys = {call.kwargs["key"] for call in self.client.upload_file.call_args_list}
+            self.assertEqual(keys, {config.TOS_PREFIX+"/task/"+output.name+"/"+name for name in expected})
+            self.assertEqual({p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}, expected)
+            self.client.upload_file.reset_mock()
+            manifest = output/"images_manifest.json"
+            manifest.write_text(manifest.read_text()+"\n")
+            tos_upload.enqueue(output)
+            self.assertEqual(tos_upload.wait(output, 10)["state"], "completed")
+            self.assertEqual(self.client.upload_file.call_count, 1)
+
     def test_unified_identity_conflict_refuses_data_upload(self):
         with tempfile.TemporaryDirectory() as directory:
             output = self.output(directory)
@@ -96,7 +127,7 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(self.client.upload_file.call_count, 2)
 
     def test_recovery_ignores_partial_exports(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(config, "EXPORT_DIR", directory):
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "EPISODES_DIR", str(Path(directory)/"deliveries")):
             output = self.output(directory)
             (output.parent / "partial").mkdir()
             staging = output.parent / "job_2.staging-interrupted"

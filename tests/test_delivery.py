@@ -107,6 +107,41 @@ class NumericalTests(unittest.TestCase):
 
 
 class ConversionTests(unittest.TestCase):
+    def test_failed_compaction_retains_original_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"episode_000001"; fixture(root)
+            original = (root/"rgb/cam0.avi").read_bytes()
+            with self.assertRaises(ValueError):
+                convert_session(root, root, {"unified_directory": True, "compact_directory": True, "strict": True})
+            self.assertEqual((root/"rgb/cam0.avi").read_bytes(), original)
+            self.assertTrue((root/"mocap/imu.jsonl").is_file())
+            self.assertFalse(list(root.parent.glob("*.raw-backup")))
+
+    def test_compact_payload_matches_reference_and_retains_replay_state(self):
+        from app.layout import state_root
+        from app import episodes, config
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"episodes"/"task"/"episode_000001_20261202T113459_ego-4b-01"
+            fixture(root)
+            original = (root/"rgb/cam0.avi").read_bytes()
+            with patch.object(config, "EPISODES_DIR", str(root.parent.parent)), patch.object(config, "ensure_dirs"):
+                convert_session(root, root, {"unified_directory": True, "compact_directory": True})
+                names = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+                self.assertEqual(names, {root.name+".hdf5", "images_manifest.json", "source_manifest.json",
+                                        "validation_report.json", "imu/IMU_HEAD_0.csv",
+                                        "rgb/CAMERA_HEAD_STEREO_FISHEYE_0.avi"})
+                self.assertEqual((root/"rgb/CAMERA_HEAD_STEREO_FISHEYE_0.avi").read_bytes(), original)
+                self.assertTrue(episodes.exists("task", root.name))
+                self.assertTrue(episodes.timeline("task", root.name)["times"])
+                message = episodes.frame_message("task", root.name, 0)
+                self.assertIsNotNone(message)
+                self.assertFalse((root/"mocap").exists())
+                self.assertTrue(state_root(root).is_dir())
+                episodes.delete_episode("task", root.name)
+                self.assertFalse(root.exists())
+                self.assertFalse(state_root(root).exists())
+
     def test_unified_preserves_raw_video_and_invalid_ranges(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/"episode_000001"; times = fixture(root)
