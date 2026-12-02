@@ -47,9 +47,13 @@ def validate_episode(directory):
             ts = f["time_stamp/"+key][:]
             check(np.array_equal(ts, primary) and ts.dtype == np.int64, key+" timestamp mismatch")
         hp, hq = f["head_state/pos"][:], f["head_state/ori"][:]
-        check(hp.shape == (n,3) and hp.dtype == np.float64 and np.isfinite(hp).all(), "Invalid head position")
-        check(hq.shape == (n,4) and hq.dtype == np.float64 and np.isfinite(hq).all()
-              and np.all(np.abs(np.linalg.norm(hq,axis=-1)-1) <= .001), "Invalid head orientation")
+        valid = f["head_state/valid"][:] if "head_state/valid" in f else np.ones(n, dtype=bool)
+        check(valid.shape == (n,) and valid.dtype == np.bool_, "Invalid head validity mask")
+        check(hp.shape == (n,3) and hp.dtype == np.float64 and np.isfinite(hp[valid]).all()
+              and np.isnan(hp[~valid]).all(), "Invalid head position")
+        check(hq.shape == (n,4) and hq.dtype == np.float64 and np.isfinite(hq[valid]).all()
+              and np.isnan(hq[~valid]).all()
+              and np.all(np.abs(np.linalg.norm(hq[valid],axis=-1)-1) <= .001), "Invalid head orientation")
         joints = f["meta_info/joint_names"].asstr()[:].tolist()
         j = len(joints)
         check(len(set(joints)) == j and joints.count("wrist") == 1, "Invalid joint names")
@@ -132,7 +136,12 @@ def validate_episode(directory):
                             break
                 timestamps(np.asarray(stamps,np.int64), "Non-increasing IMU CSV timestamps")
                 if bool(f["meta_info/has_imu"][()]):
-                    check(bool(stamps) and stamps[0] <= primary[0] and stamps[-1] >= primary[-1], "IMU does not cover primary video")
+                    if "provenance/imu_support_valid" in f:
+                        check(f["provenance/imu_support_valid"].shape == primary.shape, "IMU support mask mismatch")
+                        if not f["provenance/imu_support_valid"][:].all():
+                            warnings.append("IMU does not support every video frame; see validity mask")
+                    else:
+                        check(bool(stamps) and stamps[0] <= primary[0] and stamps[-1] >= primary[-1], "IMU does not cover primary video")
                 else:
                     warnings.append("Required IMU unavailable")
     return {"errors": list(dict.fromkeys(errors)), "warnings": list(dict.fromkeys(warnings)),

@@ -360,6 +360,9 @@ def delete_episode(job, eid):
         root = _episode_root(job, eid)
         if busy(root):
             raise RuntimeError("该 Episode 正在后台处理，暂不可删除")
+        from . import tos_upload
+        if tos_upload.busy(root):
+            raise RuntimeError("该 Episode 正在上传，暂不可删除")
         if RECORDER.recording and RECORDER.eid == eid and RECORDER.job == job:
             raise RuntimeError("该 Episode 正在录制，无法删除")
         cache_key = (job, eid)

@@ -47,8 +47,12 @@ def enqueue(root, patch=None):
         # 每个 episode 对应一个稳定的、唯一的 session_uuid；
         # 已有就复用（同一次录制重复后处理不会改变交付路径），没有（老数据）就兜底生成。
         session_uuid = meta.get("session_uuid") or uuid.uuid4().hex
+        if not meta.get("session_uuid"):
+            meta["session_uuid"] = session_uuid
+            util.write_json(os.path.join(root, "metadata.json"), meta)
         task_slug = meta.get("job_name") or Path(root).parent.name or "untitled"
         request = {"state": "queued",
+                   "job_id": uuid.uuid4().hex,
                    "task_slug": task_slug,
                    "session_uuid": session_uuid,
                    "queued_at": util.now_iso(), "config": patch,
@@ -96,8 +100,18 @@ def _run(root, request):
             job.update(state="completed", stage="quality_only",
                        warnings=["Delivery disabled by configuration"])
         else:
-            output = os.path.join(config.EXPORT_DIR, "deliveries",
-                                  request["task_slug"], request["session_uuid"])
+            output = root
+            cfg.update(unified_directory=True, preserve_recording=True, video_format="avi")
+            from . import tos_upload
+            if tos_upload.busy(output):
+                raise RuntimeError("Upload is active; retry processing after it finishes")
+            # Reprocessing invalidates per-file upload checkpoints, not recording identity.
+            upload_state = Path(output)/"tos_upload.json"
+            if upload_state.exists():
+                upload_state.unlink()
+            report_file = Path(output)/"processing_report.json"
+            if report_file.exists():
+                report_file.unlink()
 
             def progress(done, total):
                 job.update(episodes_done=done, episodes_total=total)

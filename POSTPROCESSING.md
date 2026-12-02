@@ -294,3 +294,44 @@ tos_upload.enqueue("/absolute/path/to/data/exports/deliveries/episode_id/job_id"
 The original files remain local even when uploading fails. Destination settings
 are persisted per job, so resuming a job does not silently move it to a different
 bucket/prefix after configuration changes.
+# Unified Recording Layout
+
+New live recordings use one directory locally and in TOS:
+
+```text
+data/episodes/<task>/episode_000001_YYYYMMDDTHHMMSS_<device>/
+  metadata.json
+  episode_data.hdf5
+  rgb/cam0.avi ... cam3.avi
+  rgb/frame_timestamps.json
+  mocap/frames.jsonl
+  mocap/imu.jsonl
+  imu/IMU_HEAD_0.csv
+  calibration/
+  quality/
+  processing_report.json
+  source_metadata.json
+```
+
+TOS mirrors this directory under `ego_optitrack/deliveries/<task>/<episode>/`.
+Local queue/checkpoint files are excluded. UUID stays in metadata and the cloud
+identity marker, not in a directory layer. Episode counters persist across deletion.
+Existing local exports and cloud objects are not automatically moved or deleted.
+
+Live postprocessing retains every recorded camera frame and generates one HDF5.
+`head_state/valid` marks supported poses; unsupported poses are NaN.
+`provenance/imu_support_valid` marks paired IMU support on the primary video grid.
+`provenance/missing_frames_before/<camera>` estimates internal camera gaps from
+hardware timestamps; it does not synthesize images. Original independent IMU
+measurements remain in `mocap/imu.jsonl`; the CSV is an interpolated paired view.
+The raw AVI is stored once and referenced directly, without re-encoding.
+Hardware timestamps, not constant-rate AVI playback duration, define timing.
+
+Raw MJPEG and sensor samples enter a bounded background write queue independently
+of preview encoding/network delivery. Stop drains accepted writes before closing.
+Queue overflow or write failure is persisted as `recording_error` and fails QC;
+hardware/SDK gaps still require hardware-side diagnosis. No zero-drop guarantee
+is made. Reprocessing is rejected during upload and republishes the completion
+report last. Test acquisition without concurrent exports/uploads when diagnosing
+USB or storage throughput. Deploy and restart the Windows collector to use this
+layout; changing this checkout does not update an already running collector.

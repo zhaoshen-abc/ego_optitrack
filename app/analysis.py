@@ -311,6 +311,9 @@ def analyze_session(root, meta):
 
     # ---- 3. 质量检查
     items = []
+    if meta.get("recording_error"):
+        items.append(check("recording_io", "录制写入完整", 0.0, 1.0, 1.0,
+                           str(meta["recording_error"])))
     expected = duration * config.CAM_FPS
     ratios = []
     for cam in cameras:

@@ -11,6 +11,8 @@ import shutil
 import tempfile
 
 DEFAULTS = {
+    "preserve_recording": True,
+    "unified_directory": False,
     "enabled": True,
     "primary_camera": 0,
     "camera_names": {"0": "CAMERA_HEAD_STEREO_FISHEYE_0",
@@ -603,11 +605,11 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     shutil.copyfileobj(src, dst)
             return convert_session(extracted, destination, patch, progress, str(root))
     origin = source_origin or str(root)
-    if destination == root or root in destination.parents:
-        raise ValueError("Delivery output must be outside the original session")
-    if destination.exists():
-        raise FileExistsError("Use a new output directory: " + str(destination))
     cfg = configuration(patch if patch is not None else read_json(root/"calibration/delivery_config.json", {}))
+    if (destination == root or root in destination.parents) and not cfg["unified_directory"]:
+        raise ValueError("Delivery output must be outside the original session")
+    if destination.exists() and not cfg["unified_directory"]:
+        raise FileExistsError("Use a new output directory: " + str(destination))
     warnings = ["IMU interpolation is a declared deviation from the strict Feishu specification"]
     if cfg["world_from_mocap"] is None:
         warnings.append("World frame is original mocap coordinates in meters, not a calibrated standard W")
@@ -650,7 +652,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
         usable &= imu_labels >= 0
     else:
         warnings.append("No usable paired IMU; CSV is header-only and has_imu is False")
-    indices = np.flatnonzero(usable)
+    indices = np.arange(len(target)) if cfg["preserve_recording"] else np.flatnonzero(usable)
     if not len(indices):
         raise ValueError("No primary frames supported by valid head/IMU ranges; check clocks and bindings")
     breaks = np.diff(indices) != 1
@@ -659,6 +661,9 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
     breaks |= np.diff(frame_segments[indices]) != 0
     breaks |= np.diff(imu_labels[indices]) != 0
     groups = np.split(indices, np.flatnonzero(breaks)+1)
+    if cfg["preserve_recording"]:
+        groups = [indices]
+        warnings.append("Full recording retained; unsupported head/IMU intervals are explicitly marked")
     if len(indices) < len(target):
         warnings.append("Primary video cropped/split to valid measured head/IMU support; original indices retained")
     calib = calibration_json(root, "camera_calibration", cfg)
@@ -704,7 +709,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     "sha256": hashlib.sha256(content).hexdigest(),
                     "explicit_override": name in cfg["calibration_files"]}
         for number, selected in enumerate(groups):
-            out = staging/("episode_%04d" % number)
+            out = staging if cfg["unified_directory"] else staging/("episode_%04d" % number)
             (out/"imu").mkdir(parents=True)
             lo, hi = int(target[selected[0]]), int(target[selected[-1]])
             # Include measured-grid samples bracketing the selected image interval.
@@ -726,12 +731,12 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
             episode = {"directory": out.name, "start_ns": lo, "end_ns": hi,
                        "primary_frames": len(selected), "imu_rows": b-a, "cameras": {}}
             manifest = []
-            with h5py.File(out/(out.name+".hdf5"), "w") as f:
+            with h5py.File(out/("episode_data.hdf5" if cfg["unified_directory"] else out.name+".hdf5"), "w") as f:
                 f.attrs["delivery_schema"] = "ego-delivery-v1"
                 f.attrs["strict_compliant"] = False
                 basic = {"data_source": cfg["data_source"], "embodiment": cfg["embodiment"],
                          "fps": float(meta.get("fps", {}).get("video", 30)),
-                         "trajectory_index": str(meta.get("session_id"))+"/"+out.name,
+                         "trajectory_index": meta.get("session_uuid") or meta.get("episode_id") or meta.get("session_id"),
                          "num_frames": len(selected), "instruction_sub_camera": cfg["camera_names"][str(primary["camera"])],
                          "task_horizon": cfg["task_horizon"], "has_multi_task": len(cn)>1,
                          "has_language_instruction_sub": any(subs), "has_undistorted_frame": False,
@@ -754,6 +759,11 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                                        "language_instruction_sub_cn", "language_instruction_sub_clips"), (cn, en, clips, subs, subclips)):
                     dataset(f, key, value)
                 p, q = convert_pose(hp[selected], hq[selected], world, head_local)
+                valid_head = hv[selected] & hqv[selected]
+                p[~valid_head] = np.nan
+                q[~valid_head] = np.nan
+                dataset(f, "head_state/valid", valid_head)
+                dataset(f, "provenance/imu_support_valid", imu_labels[selected] >= 0)
                 dataset(f, "head_state/pos", p, "float64"); dataset(f, "head_state/ori", q, "float64")
                 dataset(f, "time_stamp/head_state", target[selected], "int64")
                 dataset(f, "time_stamp/hand_state", target[selected], "int64")
@@ -783,6 +793,8 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 for camera in cameras:
                     i = camera["camera"]; ts = camera_times[i]
                     chosen = np.flatnonzero((ts >= lo) & (ts <= hi))
+                    if cfg["preserve_recording"]:
+                        chosen = np.arange(len(ts))
                     if i == primary["camera"]:
                         chosen = selected
                     if not len(chosen):
@@ -791,9 +803,22 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                     frame_names.append(name)
                     dataset(f, "time_stamp/frame/"+name, ts[chosen], "int64")
                     dataset(f, "provenance/source_frame_index/"+name, chosen, "int64")
+                    source_rows = camera["timestamps"]
+                    if all("frame" in row for row in source_rows):
+                        dataset(f, "provenance/source_frame_id/"+name,
+                                [source_rows[int(index)]["frame"] for index in chosen], "int64")
+                    frame_gaps = np.maximum(np.rint(np.diff(ts[chosen]) / (1e9/basic["fps"])).astype("int64")-1, 0)
+                    dataset(f, "provenance/missing_frames_before/"+name, np.r_[0, frame_gaps], "int64")
                     (out/"rgb").mkdir(exist_ok=True)
                     source = root/("rgb/cam%d.avi" % i)
-                    if cfg["video_format"] == "mp4":
+                    if cfg["unified_directory"]:
+                        rel = "rgb/cam%d.avi" % i
+                        try:
+                            os.link(source, out/rel)
+                        except OSError:
+                            shutil.copyfile(source, out/rel)
+                        dataset(f, "video_link/"+name, rel)
+                    elif cfg["video_format"] == "mp4":
                         # MP4 模式：每相机一个视频，不提取逐帧图像
                         encode_video(root, out, i, chosen, name, basic["fps"])
                         rel = "rgb/"+name+".mp4"
@@ -898,7 +923,24 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
         documentation = Path(__file__).resolve().parent.parent/"POSTPROCESSING.md"
         if documentation.is_file():
             shutil.copyfile(documentation, staging/"FORMAT.md")
-        os.replace(staging, destination)
+        if cfg["unified_directory"]:
+            # Publish derived files only; raw streams remain authoritative and unchanged.
+            for file in sorted(staging.rglob("*")):
+                if not file.is_file():
+                    continue
+                relative = file.relative_to(staging)
+                target_file = destination/relative
+                if relative.parts[0] == "rgb":
+                    continue
+                if relative.parts[0] == "calibration" and target_file.exists():
+                    continue
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                if relative.name != "processing_report.json":
+                    os.replace(file, target_file)
+            os.replace(staging/"processing_report.json", destination/"processing_report.json")
+            shutil.rmtree(staging)
+        else:
+            os.replace(staging, destination)
         return report
     except BaseException:
         shutil.rmtree(staging)

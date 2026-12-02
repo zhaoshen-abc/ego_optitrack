@@ -9,6 +9,20 @@ from app import config, postprocess, tos_upload, util
 
 
 class UploadTests(unittest.TestCase):
+    def test_unified_identity_conflict_refuses_data_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = self.output(directory)
+            (output/"metadata.json").write_text(json.dumps({"session_uuid": "local"}))
+            error = RuntimeError("already exists")
+            error.status_code = 409
+            self.client.put_object.side_effect = error
+            self.client.get_object.return_value.read.return_value = b'{"session_uuid":"other"}'
+            tos_upload.enqueue(output)
+            result = tos_upload.wait(output, 5)
+            self.assertEqual(result["state"], "failed")
+            self.assertIn("refusing overwrite", result["error"])
+            self.client.upload_file.assert_not_called()
+
     def setUp(self):
         credentials = patch.multiple(config, TOS_ACCESS_KEY="test-access-key",
                                      TOS_SECRET_KEY="test-secret-key")

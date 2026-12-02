@@ -1,6 +1,7 @@
 """Independent, persistent upload queue for immutable delivery directories."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 from pathlib import Path
 import threading
 import time
@@ -12,6 +13,12 @@ _LOCK = threading.RLock()
 _FUTURES = {}
 _STATE = "tos_upload.json"
 _CHECKPOINTS = ".tos_checkpoints"
+
+
+def busy(output):
+    with _LOCK:
+        future = _FUTURES.get(str(Path(output).resolve()))
+        return future is not None and not future.done()
 
 
 def status(output):
@@ -33,7 +40,9 @@ def enqueue(output):
             return saved
         if not saved:
             directory = Path(output)
+            identity = util.read_json(str(directory/"metadata.json"), {}) or {}
             saved = {"bucket": config.TOS_BUCKET, "region": config.TOS_REGION,
+                     "session_uuid": identity.get("session_uuid"),
                      "endpoint": config.TOS_ENDPOINT,
                      "prefix": "/".join(filter(None, (config.TOS_PREFIX,
                                                       directory.parent.name, directory.name))),
@@ -57,10 +66,24 @@ def _run(output, saved):
         client = tos.TosClientV2(config.TOS_ACCESS_KEY, config.TOS_SECRET_KEY,
                                  endpoint=job["endpoint"], region=job["region"],
                                  connection_time=10, socket_timeout=60, max_retry_count=3)
+        if job.get("session_uuid"):
+            identity = {"session_uuid": job["session_uuid"]}
+            key = job["prefix"] + "/recording_identity.json"
+            util.write_json(str(directory/"recording_identity.json"), identity)
+            try:
+                client.put_object(job["bucket"], key, content=json.dumps(identity).encode("utf-8"),
+                                  forbid_overwrite=True)
+            except Exception as error:
+                if getattr(error, "status_code", None) != 409:
+                    raise
+                remote = json.loads(client.get_object(job["bucket"], key).read())
+                if remote != identity:
+                    raise ValueError("Cloud episode belongs to a different recording; refusing overwrite")
         files = sorted(p for p in directory.rglob("*") if p.is_file()
                        and not p.is_symlink()
                        and p.relative_to(directory).parts[0] != _CHECKPOINTS
-                       and p.relative_to(directory).as_posix() not in (_STATE, _STATE + ".tmp"))
+                       and not p.name.endswith(".tmp")
+                       and p.relative_to(directory).as_posix() not in (_STATE, "processing.json", "recording_identity.json"))
         uploaded = set(job.get("uploaded", []))
         job.update(files_total=len(files), files_done=len(uploaded),
                    uri="tos://" + job["bucket"] + "/" + job["prefix"] + "/")
@@ -112,10 +135,15 @@ def recover():
     if not config.TOS_ENABLED:
         return 0
     count = 0
-    for output in (Path(config.EXPORT_DIR) / "deliveries").glob("*/*"):
+    outputs = list((Path(config.EXPORT_DIR) / "deliveries").glob("*/*"))
+    outputs.extend(Path(config.EPISODES_DIR).glob("*/*"))
+    for output in outputs:
         if not output.is_dir() or ".staging-" in output.name:
             continue
         saved = status(output)
+        processing = util.read_json(str(output/"processing.json"), {}) or {}
+        if processing.get("state") in ("queued", "running"):
+            continue
         # Only complete exports can be uploaded; partial conversions are ignored.
         if saved or (output / "processing_report.json").is_file():
             if saved.get("state") != "completed":

@@ -49,7 +49,8 @@ class JobTests(unittest.TestCase):
                     patch("app.analysis.analyze_session", return_value="pass"):
                 postprocess.enqueue(root, {"images": False, "strict": True})
                 failed = postprocess.wait(root, timeout=10)
-                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(failed["stage"], "quality_only")
+                self.assertIn("delivery_error", failed)
                 postprocess.enqueue(root, {"images": False})
                 completed = postprocess.wait(root, timeout=10)
                 self.assertEqual(completed["state"], "completed")
@@ -57,9 +58,9 @@ class JobTests(unittest.TestCase):
 
     def test_restart_recovers_queued_job(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)/"session_000001"; fixture(root)
+            root = Path(directory)/"task"/"episode_000001"; fixture(root)
             (root/"processing.json").write_text(json.dumps({"state": "running", "config": {"images": False}}))
-            with patch.object(config, "SESSIONS_DIR", directory), \
+            with patch.object(config, "EPISODES_DIR", directory), \
                     patch.object(config, "EXPORT_DIR", str(Path(directory)/"exports")), \
                     patch("app.analysis.analyze_session", return_value="pass"):
                 self.assertEqual(postprocess.recover(), 1)

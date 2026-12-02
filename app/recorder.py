@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import uuid
+import queue
 
 from . import config, handeye, state, util
 from .avi import MjpegAviWriter
@@ -58,7 +59,7 @@ def slugify(text):
     return s or "untitled"
 
 
-def next_episode(job_name):
+def next_episode(job_name, device=""):
     """在 data/episodes/<job_name_slug>/ 下生成下一个 episode_NNNN 编号。"""
     config.ensure_dirs()
     slug = slugify(job_name)
@@ -71,7 +72,11 @@ def next_episode(job_name):
                 max_no = max(max_no, int(name.split("_")[1]))
             except Exception:
                 pass
-    return slug, "episode_%06d" % (max_no + 1)
+    counter_file = os.path.join(root, ".episode_counter.json")
+    max_no = max(max_no, int((util.read_json(counter_file, {}) or {}).get("last", 0)))
+    util.write_json(counter_file, {"last": max_no + 1})
+    suffix = "_" + slugify(device) if device else ""
+    return slug, "episode_%06d_%s%s" % (max_no + 1, time.strftime("%Y%m%dT%H%M%S"), suffix)
 
 
 class Recorder(object):
@@ -95,11 +100,37 @@ class Recorder(object):
         self.cam_dropped = {i: 0 for i in range(len(config.CAMERAS))}
         self.epoch = time.time()
         self.last_error = ""
+        self.write_queue = queue.Queue(maxsize=4096)
+        self.ingress_lock = threading.Lock()
+        self.stop_host = None
+        self._writer_thread = threading.Thread(target=self._write_loop, daemon=True)
+        self._writer_thread.start()
+
+    def enqueue_sample(self, kind, *args):
+        with self.ingress_lock:
+            if not self.capturing:
+                return
+            try:
+                self.write_queue.put_nowait((self.epoch, kind, args))
+            except queue.Full:
+                self.last_error = "Recording write queue overflow; data incomplete"
+
+    def _write_loop(self):
+        while True:
+            epoch, kind, args = self.write_queue.get()
+            try:
+                if epoch == self.epoch:
+                    getattr(self, "add_" + kind)(*args)
+            except Exception as error:
+                self.last_error = "Recording write failure: %s" % error
+                util.log(self.last_error)
+            finally:
+                self.write_queue.task_done()
 
     # ------------------------------------------------------------------ 状态
     @property
     def recording(self):
-        return self.mode == "recording"
+        return self.mode in ("starting", "recording", "stopping")
 
     @property
     def capturing(self):
@@ -125,9 +156,9 @@ class Recorder(object):
     # ------------------------------------------------------------------ 开始
     def start(self, task, operator, subject, device):
         with self.lock:
-            if self.recording:
+            if self.mode != "idle":
                 raise RuntimeError("正在录制中")
-            job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled")
+            job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled", device)
             root = os.path.join(config.EPISODES_DIR, job_slug, eid)
             for sub in ("rgb", "hand_gt", "head_pose", "calibration", "alignment",
                         "quality", "mocap"):
@@ -135,8 +166,9 @@ class Recorder(object):
             self.job = job_slug
             self.eid = eid
             self.dir = root
-            self.mode = "recording"
+            self.mode = "starting"
             self.start_host = time.time()
+            self.stop_host = None
             self.epoch = self.start_host
             self.mocap_count = 0
             self.cam_times = {i: [] for i in range(len(config.CAMERAS))}
@@ -208,13 +240,16 @@ class Recorder(object):
                                encoding="utf-8", buffering=1024 * 64)
             self.imu_last_flush = time.time()
             state.update(recording=True, recording_episode=eid)
+            self.start_host = time.time()
+            self.epoch = self.start_host
+            self.mode = "recording"
             util.log("开始录制", eid, self.meta["task_name"], operator, device)
             return eid
 
     # ------------------------------------------------------------------ 写入
     def add_mocap(self, frame, names=None):
         with self.lock:
-            if self.mode != "recording" or self.mocap_fh is None:
+            if self.mode not in ("recording", "stopping") or self.mocap_fh is None:
                 return
             t = max(0.0, frame["host"] - self.start_host) if self.start_host else 0.0
             row = {"frame": frame["frame"], "t": round(t, 6), "host": frame["host"],
@@ -235,7 +270,7 @@ class Recorder(object):
 
     def add_imu(self, kind, x, y, z, ts_us, index, host):
         with self.lock:
-            if self.mode != "recording" or self.imu_fh is None:
+            if self.mode not in ("recording", "stopping") or self.imu_fh is None:
                 return
             t = max(0.0, host - self.start_host) if self.start_host else 0.0
             row = {"kind": kind, "t": round(t, 6),
@@ -253,10 +288,10 @@ class Recorder(object):
                 self.imu_last_flush = now
 
     def add_camera(self, index, jpeg, preview, frame_id, ts_us, host):
-        if self.mode != "recording":
+        if self.mode not in ("recording", "stopping"):
             return
         with self.lock:
-            if self.mode != "recording":
+            if self.mode not in ("recording", "stopping"):
                 return
             # 丢弃 start_host 之前的编码器残留帧
             if self.start_host and host < self.start_host - 0.05:
@@ -268,7 +303,7 @@ class Recorder(object):
                 writer = MjpegAviWriter(path, w, h, config.CAM_FPS)
                 self.cam_writers[index] = writer
             pwriter = self.cam_preview.get(index)
-            if pwriter is None:
+            if pwriter is None and preview is not None:
                 pw, ph = jpeg_dims(preview) or (config.CAM_PREVIEW_WIDTH,
                                                 int(config.CAM_PREVIEW_WIDTH * 3 / 4))
                 ppath = os.path.join(self.dir, "rgb", "cam%d.preview.avi" % index)
@@ -277,7 +312,8 @@ class Recorder(object):
             t = max(0.0, host - self.start_host) if self.start_host else 0.0
             try:
                 writer.write(jpeg)
-                pwriter.write(preview)
+                if preview is not None:
+                    pwriter.write(preview)
             except Exception as e:
                 self.last_error = "视频写盘失败: %s" % e
                 return
@@ -287,14 +323,21 @@ class Recorder(object):
     # ------------------------------------------------------------------ 结束
     def stop(self):
         with self.lock:
-            if not self.recording:
+            if self.mode != "recording":
                 raise RuntimeError("当前没有进行中的录制")
-            duration = round(self.elapsed(), 3)
+            with self.ingress_lock:
+                self.stop_host = time.time()
+                self.mode = "stopping"
+        # Acquisition no longer queues samples; finish every already accepted write.
+        self.write_queue.join()
+        with self.lock:
+            duration = round(self.stop_host - self.start_host, 3)
             self.mode = "idle"
             eid, job, root, meta = self.eid, self.job, self.dir, dict(self.meta)
             writers, previews = self.cam_writers, self.cam_preview
             cam_times = self.cam_times
             mocap_count, imu_count = self.mocap_count, self.imu_count
+            recording_error = self.last_error
             end_time = util.now_iso()
             camera_drops = state.get_state().get("camera_drops")
             self.cam_writers = {}
@@ -329,7 +372,15 @@ class Recorder(object):
                         "imu": imu_count,
                         "camera": {str(i): len(v) for i, v in cam_times.items()},
                     },
-                    camera_drops=camera_drops)
+                    camera_drops=camera_drops, recording_error=recording_error or None)
+        meta["camera_drops_scope"] = "connection-cumulative; not episode counts"
+        meta["camera_diagnostics"] = {
+            str(i): {"written": len(rows),
+                     "internal_frame_id_gaps": sum(max(0, b["frame"]-a["frame"]-1)
+                                                   for a, b in zip(rows, rows[1:])),
+                     "first_t": rows[0]["t"] if rows else None,
+                     "last_t": rows[-1]["t"] if rows else None}
+            for i, rows in cam_times.items()}
         util.write_json(os.path.join(root, "metadata.json"), meta)
         util.write_json(os.path.join(root, "rgb", "frame_timestamps.json"), {
             "schema": "ego-rgb-timestamps-v1",

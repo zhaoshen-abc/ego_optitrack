@@ -354,11 +354,13 @@ class CamEncoder(threading.Thread):
         self.dropped = 0
 
     def submit(self, raw, fid, ts_us, host):
+        if raw[:2] == b"\xff\xd8":
+            RECORDER.enqueue_sample("camera", self.index, raw, None, fid, ts_us, host)
+        elif RECORDER.capturing:
+            RECORDER.last_error = "Camera delivered non-MJPEG data; recording frame rejected"
         with self.cond:
-            if len(self.queue) > 24:
+            if self.queue:
                 self.queue.popleft()
-                self.dropped += 1
-                DROP_STATS["encoder"][self.index] = self.dropped
             self.queue.append((raw, fid, ts_us, host))
             self.cond.notify()
 
@@ -369,17 +371,11 @@ class CamEncoder(threading.Thread):
                     while not self.queue:
                         self.cond.wait()
                     raw, fid, ts_us, host = self.queue.popleft()
-                capturing = RECORDER.capturing
                 due = host - self.last_preview >= config.CAM_PREVIEW_INTERVAL
-                if not capturing and not due:
+                if not due:
                     continue  # 空闲时只编码要广播的那几帧，降低 CPU 占用
                 jpg = encode_jpeg(raw, config.CAM_PREVIEW_WIDTH,
                                   config.CAM_PREVIEW_QUALITY)
-                if capturing:
-                    # 录制：原始 MJPG 直存全分辨率，另存 480 宽预览供回放使用
-                    full = raw if raw[:2] == b"\xff\xd8" else encode_jpeg(
-                        raw, config.CAM_W, config.CAM_REC_QUALITY)
-                    RECORDER.add_camera(self.index, full, jpg, fid, ts_us, host)
                 if not due:
                     continue
                 self.last_preview = host
@@ -537,7 +533,7 @@ class CameraSource(threading.Thread):
             return
         ts = int(cam.frame_ts(frame, C.byref(cam._err())))
         idx = int(cam.frame_index(frame, C.byref(cam._err())))
-        RECORDER.add_imu(kind, float(v.x), float(v.y), float(v.z), ts, idx, now)
+        RECORDER.enqueue_sample("imu", kind, float(v.x), float(v.y), float(v.z), ts, idx, now)
         if not self.imu_seen:
             self.imu_seen = True
             util.log("IMU 数据已接入（accel m/s²，gyro rad/s）")

@@ -107,7 +107,7 @@ class MocapSource(threading.Thread):
                 "markers": self._markers(f),
             }
             state.update(last_mocap_at=now, latest_mocap=frame)
-            RECORDER.add_mocap(frame, self.names)
+            RECORDER.enqueue_sample("mocap", frame, self.names)
             count += 1
             if now - last_stat >= 1.0:
                 state.update(mocap_hz=count / (now - last_stat))

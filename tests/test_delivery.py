@@ -107,13 +107,36 @@ class NumericalTests(unittest.TestCase):
 
 
 class ConversionTests(unittest.TestCase):
+    def test_unified_preserves_raw_video_and_invalid_ranges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"episode_000001"; times = fixture(root)
+            video = (root/"rgb/cam0.avi").read_bytes()
+            rows = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
+            for row in rows[10:20]:
+                row["rigids"]["0"]["track"] = False
+            (root/"mocap/frames.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+            cfg = {"unified_directory": True, "preserve_recording": True, "video_format": "avi"}
+            report = convert_session(root, root, cfg)
+            self.assertEqual(len(report["episodes"]), 1)
+            self.assertEqual(report["selected_primary_frames"], 10)
+            self.assertEqual((root/"rgb/cam0.avi").read_bytes(), video)
+            self.assertFalse(list(root.glob("episode_*/")))
+            with h5py.File(root/"episode_data.hdf5") as f:
+                np.testing.assert_array_equal(f["time_stamp/head_state"][:], np.array(times)*1000)
+                self.assertFalse(f["head_state/valid"][:].all())
+                self.assertFalse(f["provenance/imu_support_valid"][0])
+            self.assertFalse(validate_episode(root)["errors"])
+            convert_session(root, root, cfg)
+            self.assertEqual((root/"rgb/cam0.avi").read_bytes(), video)
+
     def test_complete_conversion_and_source_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/"session"; times = fixture(root)
             before = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                       for p in root.rglob("*") if p.is_file()}
             output = Path(directory)/"delivery"
-            report = convert_session(root, output, {"image_width": 32})
+            report = convert_session(root, output, {"image_width": 32, "preserve_recording": False,
+                                                    "video_format": "images", "undistorted_images": True})
             self.assertFalse(report["strict_compliant"])
             self.assertEqual(len(report["episodes"]), 1)
             ep = output/"episode_0000"
