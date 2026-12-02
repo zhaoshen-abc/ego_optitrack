@@ -322,7 +322,7 @@ def analyze_session(root, meta):
             ratios.append(n / expected)
     rgb_ratio = min(ratios) if ratios else 0.0
     items.append(check("rgb_complete", "RGB 视频完整", rgb_ratio,
-                       0.95, 0.85, "四个相机按 30fps 应有 %.0f 帧/路，实际最少 %.0f 帧/路" % (
+                       0.90, 0.85, "四个相机按 30fps 应有 %.0f 帧/路，实际最少 %.0f 帧/路" % (
                            expected, expected * rgb_ratio)))
 
     head_valid = [1 if f["valid"] else 0 for f in head_frames]
