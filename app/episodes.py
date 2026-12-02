@@ -514,6 +514,8 @@ def trigger_upload_all():
             if not os.path.isfile(proc_path):
                 continue
             proc = util.read_json(proc_path, {}) or {}
+            if proc.get("state") in ("queued", "running"):
+                continue
             output = proc.get("output")
             if not output:
                 continue

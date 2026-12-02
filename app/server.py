@@ -431,11 +431,13 @@ class App(object):
                     raise ValueError("paused must be a boolean")
                 tos_upload.set_paused(body["paused"])
                 if not body["paused"]:
-                    tos_upload.recover()
-                    episodes.trigger_upload_all()
+                    tos_upload.recover(queued_only=True)
             return tos_upload.control_status()
         if path == "/api/episodes/upload-all" and method == "POST":
-            return episodes.trigger_upload_all()
+            result = episodes.trigger_upload_all()
+            tos_upload.set_paused(False)
+            tos_upload.recover(queued_only=True)
+            return result
         if path.startswith("/api/episodes/"):
             parts = path.strip("/").split("/")
             job, eid = None, None

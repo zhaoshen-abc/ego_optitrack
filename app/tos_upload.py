@@ -244,7 +244,7 @@ def _run(output, saved, cancelled=None):
             _ACTIVE.discard(output)
 
 
-def recover():
+def recover(queued_only=False):
     """Resume interrupted/failed uploads, including a crash before enqueue."""
     if not config.TOS_ENABLED or control_status()["paused"]:
         return 0
@@ -254,6 +254,8 @@ def recover():
         if not output.is_dir() or ".staging-" in output.name:
             continue
         saved = status(output)
+        if queued_only and not saved:
+            continue
         processing = util.read_json(str(control_path(output, "processing.json")), {}) or {}
         if processing.get("state") in ("queued", "running"):
             continue

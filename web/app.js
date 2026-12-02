@@ -1014,6 +1014,7 @@ function bindUI() {
   $("#btn-new-task").addEventListener("click", () => openTaskForm());
   $("#btn-refresh-data").addEventListener("click", loadEpisodes);
   $("#btn-upload-all").addEventListener("click", uploadAll);
+  $("#btn-start-upload").addEventListener("click", startUploads);
   $("#btn-pause-upload").addEventListener("click", pauseUploads);
   ["#f-task", "#f-operator", "#f-date", "#f-device", "#f-quality", "#f-review"]
     .forEach((s) => $(s).addEventListener("change", loadEpisodes));
@@ -1348,9 +1349,21 @@ async function setUploadPaused(paused) {
 }
 
 async function uploadAll() {
+  const button = $("#btn-upload-all");
+  button.disabled = true;
+  try {
+    const r = await API("/api/episodes/upload-all", { method: "POST", body: "{}" });
+    toast("全部上传已开启：" + r.triggered + " 条加入队列，" + r.skipped + " 条已完成" +
+      (r.errors.length ? "，" + r.errors.length + " 条入队失败" : ""), r.errors.length > 0);
+    loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+  finally { button.disabled = false; }
+}
+
+async function startUploads() {
   try {
     await setUploadPaused(false);
-    toast("上传已开启，未完成的数据已加入队列");
+    toast("上传已开启，继续处理已有上传队列");
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
 }

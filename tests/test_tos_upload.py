@@ -191,6 +191,8 @@ class UploadTests(unittest.TestCase):
             staging = output.parent / "job_2.staging-interrupted"
             staging.mkdir()
             (staging / "processing_report.json").write_text("{}")
+            self.assertEqual(tos_upload.recover(queued_only=True), 0)
+            self.assertFalse((output / "tos_upload.json").exists())
             self.assertEqual(tos_upload.recover(), 1)
             self.assertEqual(tos_upload.wait(output, 5)["state"], "completed")
             self.assertEqual(tos_upload.recover(), 0)

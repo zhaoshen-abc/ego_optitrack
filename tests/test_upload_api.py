@@ -33,13 +33,27 @@ class UploadAPITests(unittest.TestCase):
                 self.assertEqual(request("GET"), (200, {"paused": True, "active": 0}))
                 self.assertEqual(request("POST", {"paused": False})[0], 200)
                 self.assertFalse(request("GET")[1]["paused"])
-                recover.assert_called_once()
-                upload_all.assert_called_once()
+                recover.assert_called_once_with(queued_only=True)
+                upload_all.assert_not_called()
                 self.assertEqual(request("POST", {"paused": True})[0], 200)
                 self.assertTrue(request("GET")[1]["paused"])
                 self.assertEqual(request("POST", {"paused": "false"})[0], 400)
-                upload_all.assert_called_once()
+                upload_all.assert_not_called()
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+    def test_upload_all_queues_then_starts_uploads(self):
+        app = App.__new__(App)
+        result = {"triggered": 3, "skipped": 1, "errors": []}
+        def enqueue_all():
+            self.assertTrue(tos_upload.control_status()["paused"])
+            return result
+        with patch.object(tos_upload, "_PAUSED", True), \
+                patch.object(episodes, "trigger_upload_all", side_effect=enqueue_all) as upload_all, \
+                patch.object(tos_upload, "recover") as recover:
+            self.assertEqual(app.api("POST", "/api/episodes/upload-all", {}, {}), result)
+            self.assertFalse(tos_upload.control_status()["paused"])
+            upload_all.assert_called_once_with()
+            recover.assert_called_once_with(queued_only=True)
