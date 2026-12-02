@@ -410,6 +410,8 @@ class App(object):
                 "review": query.get("review", ""),
                 "quality": query.get("quality", ""),
             })}
+        if path == "/api/episodes/upload-all" and method == "POST":
+            return episodes.trigger_upload_all()
         if path.startswith("/api/episodes/"):
             parts = path.strip("/").split("/")
             job, eid = None, None
@@ -442,6 +444,8 @@ class App(object):
                     return episodes.process_delivery(job, eid, body.get("config"))
                 if method == "GET":
                     return episodes.delivery_status(job, eid)
+            if len(parts) == 5 and parts[4] == "upload" and method == "POST":
+                return episodes.trigger_upload(job, eid)
             if len(parts) == 5 and parts[4] == "delete" and method == "POST":
                 return episodes.delete_episode(job, eid)
             if len(parts) == 5 and parts[4] == "open-folder" and method == "POST":

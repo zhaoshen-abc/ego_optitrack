@@ -434,6 +434,66 @@ def export_episode(job, eid):
     return path
 
 
+def _find_output(job, eid):
+    """从 episode 的 processing.json 里找交付目录 output 路径。"""
+    root = _episode_root(job, eid)
+    proc_path = control_path(root, "processing.json")
+    if not os.path.isfile(proc_path):
+        return None
+    proc = util.read_json(proc_path, {}) or {}
+    return proc.get("output")
+
+
+def trigger_upload(job, eid):
+    """手动触发单个 episode 的 TOS 上传。"""
+    output = _find_output(job, eid)
+    if not output:
+        raise RuntimeError("该 Episode 尚未完成后处理，没有可上传的交付包")
+    from . import tos_upload
+    try:
+        result = tos_upload.enqueue(output)
+        util.log("手动触发上传", job, eid, "->", output)
+        return {"state": result.get("state"), "output": output}
+    except Exception as exc:
+        util.log("上传触发失败", job, eid, str(exc))
+        raise
+
+
+def trigger_upload_all():
+    """手动批量触发所有已完成后处理但未成功上传的 episode。"""
+    from . import tos_upload
+    triggered = 0
+    skipped = 0
+    errors = []
+    for job_slug in os.listdir(config.EPISODES_DIR):
+        job_dir = os.path.join(config.EPISODES_DIR, job_slug)
+        if not os.path.isdir(job_dir):
+            continue
+        for eid in os.listdir(job_dir):
+            root = os.path.join(job_dir, eid)
+            if not os.path.isdir(root):
+                continue
+            proc_path = control_path(root, "processing.json")
+            if not os.path.isfile(proc_path):
+                continue
+            proc = util.read_json(proc_path, {}) or {}
+            output = proc.get("output")
+            if not output:
+                continue
+            # 已上传成功的跳过
+            up = util.read_json(str(control_path(output, "tos_upload.json")), {}) or {}
+            if up.get("state") == "completed":
+                skipped += 1
+                continue
+            try:
+                tos_upload.enqueue(output)
+                triggered += 1
+            except Exception as exc:
+                errors.append({"episode": "%s/%s" % (job_slug, eid), "error": str(exc)})
+    util.log("批量上传触发: triggered=%d skipped=%d errors=%d" % (triggered, skipped, len(errors)))
+    return {"triggered": triggered, "skipped": skipped, "errors": errors}
+
+
 def delete_episode(job, eid):
     if not exists(job, eid):
         raise KeyError("Episode 不存在: %s/%s" % (job, eid))

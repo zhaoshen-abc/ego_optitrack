@@ -473,8 +473,8 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
     ctx.fillStyle = "#ffb84a";
     ctx.font = "12px sans-serif";
     markers.forEach(({ slot, uv }) => {
-      ctx.beginPath(); ctx.arc(uv[0], uv[1], 4, 0, Math.PI * 2); ctx.fill();
-      ctx.fillText("三角铁 P" + slot, uv[0] + 7, uv[1] - 7);
+      ctx.beginPath(); ctx.arc(uv[0], uv[1], 2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText("三角铁 P" + slot, uv[0] + 5, uv[1] - 5);
     });
     ctx.restore();
   }
@@ -879,7 +879,8 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
       });
     }
     ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(o[0], o[1], 4, 0, Math.PI * 2); ctx.fill();
+    const r = it.marker ? 2 : 4;
+    ctx.beginPath(); ctx.arc(o[0], o[1], r, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#dbe7f3";
     ctx.font = "11px Segoe UI, Microsoft YaHei, sans-serif";
     ctx.fillText(it.label || labelOf(it.id), o[0] + 8, o[1] - 8);
@@ -1008,6 +1009,7 @@ function bindUI() {
   });
   $("#btn-new-task").addEventListener("click", () => openTaskForm());
   $("#btn-refresh-data").addEventListener("click", loadEpisodes);
+  $("#btn-upload-all").addEventListener("click", uploadAll);
   ["#f-task", "#f-operator", "#f-date", "#f-device", "#f-quality", "#f-review"]
     .forEach((s) => $(s).addEventListener("change", loadEpisodes));
   $("#btn-save-settings").addEventListener("click", saveSettings);
@@ -1291,7 +1293,9 @@ function renderSessions() {
       '<td><span class="tag ' + p[1] + '" title="' + esc(s.processing_error || "") + '">' + p[0] + "</span></td>" +
       '<td><span class="tag ' + u[1] + '" title="' + esc(s.upload_error || "") + '">' + u[0] + "</span></td>" +
       '<td><span class="tag ' + r[1] + '">' + r[0] + "</span></td>" +
-      '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
+      '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> ' +
+      ((s.processing_state === "finished" || s.processing_state === "completed" || s.processing_state === "quality_only") && s.upload_state !== "completed" && s.upload_state !== "running" && s.upload_state !== "queued"
+        ? '<button class="btn small primary" onclick="uploadSession(\'' + job + "','" + eid + "')\">上传</button> " : "") +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
   // 有后处理或上传在进行时，每 2 秒自动刷新
@@ -1310,6 +1314,26 @@ function renderSessions() {
 }
 
 let _sessionPolling = null;
+
+async function uploadSession(job, eid) {
+  try {
+    const r = await API("/api/episodes/" + job + "/" + eid + "/upload", { method: "POST", body: "{}" });
+    toast("已加入上传队列：" + job + " / " + eid);
+    loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function uploadAll() {
+  try {
+    const r = await API("/api/episodes/upload-all", { method: "POST", body: "{}" });
+    const parts = [];
+    if (r.triggered > 0) parts.push("触发 " + r.triggered + " 个");
+    if (r.skipped > 0) parts.push("已跳过 " + r.skipped + " 个");
+    if (r.errors && r.errors.length > 0) parts.push("失败 " + r.errors.length + " 个");
+    toast("批量上传：" + (parts.length ? parts.join("，") : "无待上传项"));
+    loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+}
 
 async function exportSession(job, eid) {
   try {

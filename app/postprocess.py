@@ -143,11 +143,7 @@ def _run(root, request):
                        strict_compliant=report["strict_compliant"])
             # Persist completion before dispatch; uploads never occupy this worker.
             util.write_json(path, job)
-            try:
-                from . import tos_upload
-                tos_upload.enqueue(output)
-            except Exception:
-                util.log("TOS upload enqueue failed", Path(root).name)
+            # 自动上传已移除 —— 改为数据页面手动触发「全部上传」/单行上传按钮
     except Exception as error:
         job.update(state="completed", stage="quality_only",
                    delivery_error=str(error),
