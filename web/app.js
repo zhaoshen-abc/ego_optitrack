@@ -292,6 +292,11 @@ function displayOnlyRigid(id, rigid) {
     String((rigid && rigid.name) || rigidName(id)).trim() === "三角铁";
 }
 
+function rigidMarkerPoints(rigid) {
+  return Array.from({ length: 3 }, (_, index) => ({ slot: index + 1, p: (rigid.markers || [])[index] }))
+    .filter((point) => Array.isArray(point.p) && point.p.length === 3 && point.p.every(Number.isFinite));
+}
+
 function headRigidId(rigids, params) {
   const valid = (id) => {
     const rb = rigids[String(id)];
@@ -456,40 +461,21 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
       ctx.fill();
     }
   });
-  // Display-only scene reference: origin, orientation axes and measured markers.
+  // Project only the three measured Marker points, never a synthetic rigid origin/axes.
   for (const id in rigids) {
     const rb = rigids[id];
-    if (!displayOnlyRigid(id, rb) || !rb.track || !rb.p || !rb.q) continue;
-    const origin = project(rb.p);
-    if (!origin || !origin.every(Number.isFinite)) continue;
+    if (!displayOnlyRigid(id, rb) || !rb.track) continue;
+    const markers = rigidMarkerPoints(rb).map((point) => ({ slot: point.slot, uv: project(point.p) }))
+      .filter((point) => point.uv && point.uv.every(Number.isFinite));
+    if (!markers.length) continue;
     ctx.save();
     ctx.strokeStyle = "#ffb84a";
     ctx.fillStyle = "#ffb84a";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(origin[0], origin[1], 5, 0, Math.PI * 2);
-    ctx.stroke();
-    const markers = (rb.markers || []).filter((p) => p && p.length === 3).map(project).filter(Boolean);
-    if (markers.length === 3) {
-      ctx.beginPath();
-      ctx.moveTo(markers[0][0], markers[0][1]);
-      markers.slice(1).forEach((uv) => ctx.lineTo(uv[0], uv[1]));
-      ctx.closePath();
-      ctx.stroke();
-    }
-    markers.forEach((uv) => {
-      ctx.beginPath(); ctx.arc(uv[0], uv[1], 3, 0, Math.PI * 2); ctx.fill();
-    });
-    [[60,0,0,"#ef4444"], [0,60,0,"#22c55e"], [0,0,60,"#3b82f6"]].forEach((axis) => {
-      const rotated = qrot(rb.q, axis.slice(0,3));
-      const endpoint = project(rotated.map((v, i) => v + rb.p[i]));
-      if (!endpoint) return;
-      ctx.strokeStyle = axis[3];
-      ctx.beginPath(); ctx.moveTo(origin[0], origin[1]);
-      ctx.lineTo(endpoint[0], endpoint[1]); ctx.stroke();
-    });
     ctx.font = "12px sans-serif";
-    ctx.fillText("三角铁 · ID " + id, origin[0] + 9, origin[1] - 9);
+    markers.forEach(({ slot, uv }) => {
+      ctx.beginPath(); ctx.arc(uv[0], uv[1], 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText("三角铁 P" + slot, uv[0] + 7, uv[1] - 7);
+    });
     ctx.restore();
   }
 }
@@ -701,6 +687,8 @@ function renderMocapList() {
     const rb = MO.rigids[id] || {};
     const p = rb.p || [0, 0, 0];
     const role = rigidRole(id);
+    const helper = displayOnlyRigid(id, rb);
+    const points = rigidMarkerPoints(rb);
     const lost = rb.track === false || !rb.p;
     return '<div class="pose-row' + (lost ? " pose-lost" : "") + '">' +
       '<span class="pose-dot" style="background:' +
@@ -708,9 +696,13 @@ function renderMocapList() {
       '<div class="pose-main"><b>' + esc(displayOnlyRigid(id, rb) ? "三角铁" : role || rigidName(id)) + "</b>" +
       '<span class="pose-sub">' + esc(rb.name || rigidName(id)) + (lost ? " · 丢失" : "") +
       (displayOnlyRigid(id, rb) ? " · ID " + esc(id) + " · 仅显示，不记录" : "") + "</span>" +
-      (displayOnlyRigid(id, rb) && !lost && rb.q ? '<span class="pose-sub">q(xyzw): ' +
-        rb.q.map((v) => Number(v).toFixed(3)).join(" / ") + "</span>" : "") + "</div>" +
-      '<span class="pose-xyz">' + (lost ? "—" : p.map((v) => Math.round(v)).join(" / ")) +
+      (helper ? [1,2,3].map((slot) => {
+        const point = !lost && points.find((item) => item.slot === slot);
+        return '<span class="pose-sub">P' + slot + " (mm): " +
+          (point ? point.p.map((v) => v.toFixed(1)).join(" / ") : "未跟踪") + "</span>";
+      }).join("") : "") + "</div>" +
+      '<span class="pose-xyz">' + (helper ? (lost ? 0 : points.length) + "/3 点" :
+        lost ? "—" : p.map((v) => Math.round(v)).join(" / ")) +
       "</span></div>";
   });
   hands.forEach((hd) => {
@@ -786,6 +778,13 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
   const items = [];
   for (const id in rigids) {
     const rb = rigids[id];
+    if (rb && displayOnlyRigid(id, rb)) {
+      if (rb.track) rigidMarkerPoints(rb).forEach((point) => items.push({
+        id: id + ":marker:" + point.slot, p: point.p, track: true, marker: true,
+        label: "三角铁 P" + point.slot,
+      }));
+      continue;
+    }
     if (rb && rb.p) items.push({ id, p: rb.p, q: rb.q, track: rb.track !== false });
   }
   /* 手部骨骼点（灵巧手 / 数据手套的关节位置） */
@@ -859,7 +858,7 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
   items.forEach((it, i) => {
     const o = proj(it.p);
     const color = it.track ? MO_COLORS[i % MO_COLORS.length] : "#64748b";
-    if (it.track) {
+    if (it.track && !it.marker) {
       axes.forEach((ax) => {
         const v = qrot(it.q || [0, 0, 0, 1], [ax[0], ax[1], ax[2]]);
         const e = proj([it.p[0] + v[0], it.p[1] + v[1], it.p[2] + v[2]]);
@@ -872,7 +871,7 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
     ctx.beginPath(); ctx.arc(o[0], o[1], 4, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#dbe7f3";
     ctx.font = "11px Segoe UI, Microsoft YaHei, sans-serif";
-    ctx.fillText(labelOf(it.id), o[0] + 8, o[1] - 8);
+    ctx.fillText(it.label || labelOf(it.id), o[0] + 8, o[1] - 8);
   });
 
   /* 手部骨骼：按手指链（名称去掉末尾序号）连线，关节画点，整只手只标一次名称 */
