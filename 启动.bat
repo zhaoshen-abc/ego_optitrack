@@ -44,13 +44,26 @@ if not defined PY (
 )
 echo [%date% %time%] python=%PY%>> "%BOOT%"
 
-"%PY%" -c "import sys" >nul 2>nul
-if errorlevel 1 (
-  echo [%date% %time%] ERROR python not executable: %PY%>> "%BOOT%"
+rem python 可执行性检查（杀进程后文件句柄释放需要时间，最多重试 3 次）
+set "PY_OK=0"
+for /L %%n in (1,1,3) do (
+  "%PY%" -c "import sys" >nul 2>nul
+  if !errorlevel! equ 1 (
+    echo [%date% %time%] python check attempt %%n failed, retrying...>> "%BOOT%"
+    timeout /t 1 /nobreak >nul
+  ) else (
+    set "PY_OK=1"
+    goto py_ok
+  )
+)
+:py_ok
+if "!PY_OK!" neq "1" (
+  echo [%date% %time%] ERROR python not executable after 3 retries: %PY%>> "%BOOT%"
   echo [ERROR] Python cannot run: %PY%
   pause
   exit /b 1
 )
+echo [%date% %time%] python executable ok>> "%BOOT%"
 
 echo ============================================================
 echo Ego Capture Service starting...
