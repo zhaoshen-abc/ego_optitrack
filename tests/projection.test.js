@@ -34,7 +34,7 @@ context.drawProjectionOn(canvas,0,{"0":head},[{name:"left",bones:[
   {id:0,name:"wrist",p:[0,0,1000]},
   {id:1,name:"index1",p:[30,0,1000]},
 ]}],params);
-assert.deepEqual(radii,[2 / 3,2.6 / 3],"Shared preview/replay hand dots must be one third of their original size");
+assert.deepEqual(radii,[4 / 3,5.2 / 3],"Shared preview/replay hand dots must be two thirds of their original size");
 labels.length=0; dots=0;
 context.drawProjectionOn(canvas,0,{"0":head,"7":{...helper,track:false}},[],params);
 assert.equal(labels.length,3,"Measured markers remain visible even when rigid pose solving is lost");

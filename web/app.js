@@ -465,13 +465,13 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
       g.uv.forEach((uv) => {
         if (!uv) return;
         ctx.beginPath();
-        ctx.arc(uv[0], uv[1], 2 / 3, 0, Math.PI * 2);
+        ctx.arc(uv[0], uv[1], 4 / 3, 0, Math.PI * 2);
         ctx.fill();
       });
     });
     if (wrist >= 0 && pts[wrist]) {
       ctx.beginPath();
-      ctx.arc(pts[wrist][0], pts[wrist][1], 2.6 / 3, 0, Math.PI * 2);
+      ctx.arc(pts[wrist][0], pts[wrist][1], 5.2 / 3, 0, Math.PI * 2);
       ctx.fill();
     }
   });
