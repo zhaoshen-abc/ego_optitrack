@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import numpy as np
 import h5py
-from .delivery import interpolate, matrixq
+from .delivery import interpolate, matrixq, clock_ns, qmul
 
 # Hardware frame times can differ by a few microseconds at a gap endpoint.
 # Snap only within 0.1ms of an existing sample, never outside its time range.
@@ -19,6 +19,66 @@ def replay_query(times, target):
         if abs(int(times[nearest])-int(target[0])) <= SAMPLE_SNAP_NS:
             query[0] = times[nearest]
     return query
+
+
+def load_triangle(root, timestamp_offset_ms):
+    path = Path(root)/"triangle_iron_pose.json"
+    if not path.is_file():
+        return {}
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if payload.get("schema") != "triangle-iron-pose-v1" or payload.get("position_unit") != "mm" or payload.get("quaternion_order") != "xyzw":
+        raise ValueError("Unsupported triangle iron pose schema")
+    world = np.asarray(payload.get("world_from_mocap", np.eye(4)), dtype=float)
+    if world.shape != (4,4) or not np.isfinite(world).all():
+        raise ValueError("Invalid triangle iron coordinate transform")
+    mapping = dict(payload.get("mocap_clock_mapping_at_export") or {})
+    mapping["offset_ns"] = round(timestamp_offset_ms*1e6)
+    grouped = {}
+    for row in payload.get("samples") or []:
+        grouped.setdefault(str(row["rigid_id"]), []).append(row)
+    result = {}
+    for rid, rows in grouped.items():
+        rows.sort(key=lambda row: int(row["timestamp_ns"]))
+        times = clock_ns([int(row["timestamp_ns"])//1000 for row in rows], mapping)
+        if np.any(np.diff(times) <= 0):
+            raise ValueError("Non-increasing triangle iron timestamps")
+        def vector(value, size):
+            return value if isinstance(value, list) and len(value) == size else [np.nan]*size
+        pos = np.asarray([vector(row.get("position"), 3) for row in rows], float)
+        ori = np.asarray([vector(row.get("orientation"), 4) for row in rows], float)
+        markers = np.asarray([[vector((row.get("markers") or [])[i] if i < len(row.get("markers") or []) else None, 3)
+                               for i in range(3)] for row in rows], float)
+        valid = np.asarray([bool(row.get("tracking_valid")) for row in rows]) & np.isfinite(pos).all(axis=-1)
+        norms = np.linalg.norm(ori, axis=-1)
+        ori_valid = valid & np.isfinite(ori).all(axis=-1) & (norms > .9) & (norms < 1.1)
+        ori[ori_valid] /= norms[ori_valid, None]
+        pos = (pos/1000 @ world[:3,:3].T + world[:3,3])*1000
+        markers = (markers/1000 @ world[:3,:3].T + world[:3,3])*1000
+        ori = qmul(matrixq(world[:3,:3]), ori)
+        result[rid] = {"times": times, "pos": pos, "ori": ori, "valid": valid, "ori_valid": ori_valid,
+            "markers": markers, "marker_valid": np.isfinite(markers).all(axis=-1),
+            "segments": np.asarray([row.get("segment", 0) for row in rows])}
+    return result
+
+
+def triangle_poses(data, target):
+    result = {}
+    for rid, item in data.get("triangle", {}).items():
+        times = item["times"]
+        origin = int(times[0])
+        query = replay_query(times, target)
+        def sample(key, valid, quaternion=False):
+            values, supported = interpolate(times-origin, item[key], query-origin, item[valid],
+                data.get("max_gap_ns", 50_000_000), quaternion=quaternion, segments=item["segments"])
+            return values[0], supported[0]
+        p, pv = sample("pos", "valid")
+        q, qv = sample("ori", "ori_valid", True)
+        markers, mv = sample("markers", "marker_valid")
+        if pv or qv or np.any(mv):
+            result["triangle_iron:"+rid] = {"name": "三角铁", "display_only": True,
+                "p": p.tolist() if pv else None, "q": q.tolist() if qv else None,
+                "track": bool(pv and qv), "markers": [point.tolist() if ok else None for point, ok in zip(markers, mv)]}
+    return result
 
 
 def load(root):
@@ -55,7 +115,8 @@ def load(root):
     from .delivery_alignment import revision
     return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height, "max_gap_ns": gap,
         "hdf5_path": str(files[0]), "revision": revision(files[0]), "alignment_total_ms": total, "primary_camera": primary,
-        "timestamp_offset_ms": effective_shift, "time_sync_known": sync_known}
+        "timestamp_offset_ms": effective_shift, "time_sync_known": sync_known,
+        "triangle": load_triangle(root, effective_shift)}
 
 
 def pose(data, t, camera=None, offset_ms=0):
@@ -76,6 +137,7 @@ def pose(data, t, camera=None, offset_ms=0):
     hp, hq, hv, hqv = sample("mocap_state/head", "mocap_state") if high_rate else sample("head_state", "head_state")
     rigids = {"0": {"p": (hp*1000).tolist() if hv else None,
                      "q": hq.tolist() if hqv else None, "track": bool(hv and hqv)}}
+    rigids.update(triangle_poses(data, target-delta))
     hands = []
     for side in ("left", "right"):
         p, q, valid, qvalid = sample("mocap_state/hand/"+side, "mocap_state") if high_rate else sample("hand_state/"+side, "hand_state")
@@ -116,6 +178,6 @@ def pose(data, t, camera=None, offset_ms=0):
             result["projection"] = {"world_camera": {"p": (m[:3,3]*1000).tolist(), "q": matrixq(m[:3,:3]).tolist()},
                 "intrinsic": {"fx": float(k[0,0])*480/width, "fy": float(k[1,1])*300/height,
                               "cx": float(k[0,2])*480/width, "cy": float(k[1,2])*300/height}, "distortion": distortion}
-            if not any(hand["bones"] for hand in hands):
+            if not any(hand["bones"] for hand in hands) and not any(rb.get("display_only") for rb in rigids.values()):
                 result["projection_error"] = "当前帧无有效手部坐标"
     return result

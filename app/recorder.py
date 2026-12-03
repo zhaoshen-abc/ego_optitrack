@@ -462,6 +462,18 @@ class Recorder(object):
             meta["camera_diagnostics"][str(i)].update(gap_events=len(gaps), gap_examples=gaps[:100],
                 received=io_stats["accepted"].get("camera%d" % i, 0))
         util.write_json(os.path.join(root, "metadata.json"), meta)
+        # Publish optional raw helper data even while delivery conversion is queued.
+        try:
+            from pathlib import Path
+            from .delivery import export_triangle_iron
+            sync = meta.get("time_sync")
+            shift = float(sync["timestamp_offset_ms"]) if sync else -float((meta.get("handeye") or {}).get("offset_ms") or 0)
+            meta["triangle_iron_samples"] = export_triangle_iron(
+                Path(root), Path(root), 0, mocap_count, {"offset_ns": round(shift*1e6)})
+        except Exception as e:
+            meta["triangle_iron_error"] = str(e)
+            util.log("三角铁文件保存失败:", repr(e))
+        util.write_json(os.path.join(root, "metadata.json"), meta)
         util.write_json(os.path.join(root, "rgb", "frame_timestamps.json"), {
             "schema": "ego-rgb-timestamps-v1",
             "fps": config.CAM_FPS,

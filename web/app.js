@@ -493,7 +493,7 @@ function drawProjectionOn(ctx, camIndex, rigids, hands, params) {
     ctx.font = "12px sans-serif";
     markers.forEach(({ slot, uv }) => {
       ctx.beginPath(); ctx.arc(uv[0], uv[1], 2, 0, Math.PI * 2); ctx.fill();
-      ctx.fillText("三角铁 P" + slot, uv[0] + 5, uv[1] - 5);
+      ctx.fillText("P" + slot, uv[0] + 5, uv[1] - 5);
     });
     ctx.restore();
   }
@@ -729,7 +729,7 @@ function renderMocapList() {
     return '<div class="pose-row' + (lost ? " pose-lost" : "") + '">' +
       '<span class="pose-dot" style="background:' +
       (lost ? "#64748b" : MO_COLORS[i % MO_COLORS.length]) + '"></span>' +
-      '<div class="pose-main"><b>' + esc(displayOnlyRigid(id, rb) ? "三角铁" : role || rigidName(id)) + "</b>" +
+      '<div class="pose-main"><b>' + esc(displayOnlyRigid(id, rb) ? "Triangle" : role || rigidName(id)) + "</b>" +
       '<span class="pose-sub">' + esc(rb.name || rigidName(id)) + (lost ? " · 丢失" : "") +
       (displayOnlyRigid(id, rb) ? " · ID " + esc(id) + " · 仅显示，不记录" : "") + "</span>" +
       (helper ? [1,2,3].map((slot) => {
@@ -825,10 +825,10 @@ function drawPoseScene(ctx, w, h, dpr, view, rigids, trails, labelOf, hands) {
       const points = rigidMarkerPoints(rb);
       points.forEach((point) => items.push({
         id: id + ":marker:" + point.slot, p: point.p, track: true, marker: true,
-        label: "三角铁 P" + point.slot,
+        label: "P" + point.slot,
       }));
       if (!points.length && rb.p) items.push({ id, p: rb.p, track: rb.track !== false, marker: true,
-        label: "三角铁（刚体位置，非Marker）" });
+        label: "Triangle (rigid pose, not Marker)" });
       continue;
     }
     if (rb && rb.p) items.push({ id, p: rb.p, q: rb.q, track: rb.track !== false });
@@ -2043,7 +2043,7 @@ function paintReplay() {
             params = projection ? {head_rigid_id:0, head_rigid:0, handeye:{T_cam0_head:identity}, cameras:{
               [i]: {rot:[1,0,0,0,1,0,0,0,1],trans:[0,0,0],intrinsic:projection.intrinsic,distortion:projection.distortion}}}
               : {cameras:{}};
-            if (projection) rigids = {0:{...projection.world_camera,track:true}};
+            if (projection) rigids = {...rigids, 0:{...projection.world_camera,track:true}};
           }
           drawProjectionOn(ctx, i, rigids, best.pose.hands, params);
         }

@@ -377,8 +377,10 @@ resulting source manifests so SDK delivery gaps can be distinguished from writes
 ### Optional triangle-iron pose sidecar
 
 New recordings retain the rigid named `三角铁` separately from head/hand states.
-When present in the exported source support interval, `triangle_iron_pose.json`
-is published beside the HDF5 and included in the same TOS payload. When absent,
+`triangle_iron_pose.json` is saved when recording stops, before queued delivery
+processing. Full-recording deliveries retain all helper samples; split exports
+retain the corresponding source support interval. The file is published beside
+the HDF5 and included in the same TOS payload. When absent,
 no additional file is created. Existing deliveries that discarded this rigid
 cannot recover its measured poses.
 
@@ -391,3 +393,10 @@ it once to align with cameras. If HDF5 alignment is subsequently adjusted, use
 its current `mocap_timestamp_offset_ms` instead of the export snapshot offset.
 The sidecar intentionally remains raw when HDF5 timing is edited. Tracking false
 or missing poses must not be interpreted as valid measured rigid poses.
+Published replay loads this local delivery file once, maps its raw timestamps
+using the current HDF5 offset, and applies live slider corrections at query time.
+Markers are independently interpolated without extrapolation or crossing gaps;
+missing marker slots remain missing even when the rigid pose is valid. Conversely,
+measured markers can remain visible when rigid pose tracking fails. The saved
+`world_from_mocap` transform brings original SDK coordinates into the HDF5 world
+frame. Overlay labels are `P1`, `P2`, `P3`, without Chinese rigid-name text.

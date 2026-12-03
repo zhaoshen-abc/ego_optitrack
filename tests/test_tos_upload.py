@@ -93,6 +93,11 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(triangle["samples"][0]["position"], [1,2,3])
             self.assertEqual(triangle["samples"][0]["markers"], [[1,2,3],None,[4,5,6]])
             self.assertEqual(triangle["samples"][0]["timestamp_ns"], rows[0]["ts_us"]*1000)
+            from app.delivery_replay import load, pose
+            _, replay = load(output)
+            self.assertIn("7", replay["triangle"])
+            rigid = pose(replay, 0)["rigids"]["triangle_iron:7"]
+            self.assertEqual(rigid["markers"], [[1,2,3],None,[4,5,6]])
             tos_upload.enqueue(output)
             self.assertEqual(tos_upload.wait(output, 10)["state"], "completed")
             keys = {call.kwargs["key"] for call in self.client.upload_file.call_args_list}

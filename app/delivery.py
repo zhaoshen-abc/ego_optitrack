@@ -283,7 +283,7 @@ def point(row, require_confidence=True):
     return p/1000 if pv else np.full(3, np.nan), q/np.linalg.norm(q) if qv else np.full(4, np.nan), pv, qv
 
 
-def export_triangle_iron(root, out, start, stop, clock_mapping):
+def export_triangle_iron(root, out, start, stop, clock_mapping, world_from_mocap=None):
     """Preserve raw SDK poses and clock; never interpolate or invent tracking."""
     from .workload import idle_batches
     samples = []
@@ -308,6 +308,7 @@ def export_triangle_iron(root, out, start, stop, clock_mapping):
         "position_unit": "mm", "quaternion_order": "xyzw",
         "timestamp_clock": "original mocap device; no time correction applied",
         "mocap_clock_mapping_at_export": clock_mapping,
+        "world_from_mocap": world_from_mocap if world_from_mocap is not None else [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],
         "time_alignment": "Apply the delivery mocap clock mapping once; timestamp offset may be updated in HDF5",
         "samples": samples})
     return len(samples)
@@ -830,7 +831,10 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 stop = min(len(times), int(np.searchsorted(times, video_hi, side="right"))+1)
                 source_indices = np.arange(start, stop)
                 source_times = times[source_indices]
-                triangle_samples = export_triangle_iron(root, out, start, stop, cfg["_mocap_clock_mapping"])
+                triangle_samples = export_triangle_iron(root, out,
+                    0 if cfg["preserve_recording"] else start,
+                    len(times) if cfg["preserve_recording"] else stop,
+                    cfg["_mocap_clock_mapping"], world.tolist())
                 if triangle_samples:
                     episode["triangle_iron"] = {"file": "triangle_iron_pose.json", "samples": triangle_samples,
                                                "timestamp_clock": "original mocap device"}
@@ -1042,7 +1046,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
             state.mkdir(parents=True, exist_ok=True)
             for file in root.rglob("*.json"):
                 relative = file.relative_to(root)
-                if relative.parts[0] == ".tos_checkpoints":
+                if relative.parts[0] == ".tos_checkpoints" or relative.as_posix() == "triangle_iron_pose.json":
                     continue
                 target_file = state/relative
                 target_file.parent.mkdir(parents=True, exist_ok=True)

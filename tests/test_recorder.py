@@ -62,7 +62,9 @@ class RecorderTests(unittest.TestCase):
                     patch("app.analysis.analyze_session", return_value="pass") as analysis:
                 sid = r.start({"id": "task", "name": "test"}, "operator", "subject", "device")
                 now = time.time()
-                frame = {"frame": 1, "host": now, "ts_us": round(now*1e6), "rigids": {}, "hands": []}
+                frame = {"frame": 1, "host": now, "ts_us": round(now*1e6), "rigids": {
+                    "7": {"p": [1,2,3], "q": [0,0,0,1], "track": True,
+                          "markers": [[1,2,3],[4,5,6],[7,8,9]]}}, "hands": []}
                 r.add_mocap(frame)
                 r.add_imu("accel", 1,2,3, frame["ts_us"], 1, now)
                 _, jpeg = cv2.imencode(".jpg", np.zeros((48,64,3),np.uint8))
@@ -92,6 +94,10 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(meta["capture_io"]["accepted"]["camera0"], 1)
                 rows = [json.loads(line) for line in (root/"mocap/frames.jsonl").read_text().splitlines()]
                 self.assertEqual([row["frame"] for row in rows], [1,2])
+                triangle = json.loads((root/"triangle_iron_pose.json").read_text())
+                self.assertEqual(len(triangle["samples"]), 2)
+                self.assertEqual(meta["triangle_iron_samples"], 2)
+                self.assertEqual(triangle["samples"][0]["position"], [1,2,3])
                 self.assertTrue((root/"calibration/delivery_config.json").is_file())
 
 

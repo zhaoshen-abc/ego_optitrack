@@ -56,6 +56,15 @@ async function run() {
   assert.deepEqual(projected,["old"]);
   sync.t=.1; ctx.paintReplay();
   assert.deepEqual(projected,["old","new"],"Overlay must advance only with its video frame");
+  let projectedRigids;
+  ctx.drawProjectionOn = (ctx, camera, rigids) => { projectedRigids = rigids; };
+  const triangle = {display_only:true,markers:[[1,2,3],[4,5,6],[7,8,9]]};
+  sync.caches[0].push({t:.2,key:"hdf5",bmp:{},pose:{source:"delivery_hdf5",
+    rigids:{0:{track:false},"triangle_iron:7":triangle},hands:[],
+    projection:{world_camera:{p:[0,0,0],q:[0,0,0,1]},intrinsic:{}}}});
+  sync.t=.2; ctx.paintReplay();
+  assert.equal(projectedRigids["triangle_iron:7"],triangle,"Camera pose substitution must retain helper markers");
+  assert.equal(projectedRigids[0].track,true);
   ctx.OV.repOn = false;
   let rp = reset();
   ctx.seekNow(false);
