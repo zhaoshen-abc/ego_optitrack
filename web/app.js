@@ -252,6 +252,7 @@ const OV = {
   capOn: false, repOn: false,
   params: null,          // GET /api/overlay 结果
   repParams: null,       // 回放用（可能来自 Session 归档标定）
+  liveRetryAt: 0, liveRefreshing: false,
   buf: [],               // 采集页位姿缓存（最近约 4 秒）
   list: [], active: null, repHe: "",   // repHe: 回放对比时强制使用的候选标定 id
   repGroups: {}, repOrder: [], repCtx: [],
@@ -278,6 +279,7 @@ function clearReplayOverlays() {
 }
 
 async function refreshOverlay(sid, heId, episode) {
+  const replay = !!(sid || heId || episode);
   let url = "/api/overlay";
   const qs = [];
   if (sid) qs.push("session=" + encodeURIComponent(sid));
@@ -287,17 +289,20 @@ async function refreshOverlay(sid, heId, episode) {
     qs.push("episode_id=" + encodeURIComponent(episode.eid));
   }
   if (qs.length) url += "?" + qs.join("&");
+  let params;
   try {
-    OV.params = await API(url);
+    params = await API(url);
   } catch (e) {
-    OV.params = null;
+    return null; // A transient request failure must not erase a usable live calibration.
   }
-  const he = OV.params && OV.params.handeye;
-  const info = $("#cap-overlay-info");
-  if (info && OV.capOn) info.textContent = he ? (he.name || he.id) + " · 时间戳补偿 " + fmtMs(OV.params.time_sync ? OV.params.time_sync.timestamp_offset_ms : -he.offset_ms) : "未选用标定";
-  const rinfo = $("#rp-overlay-info");
-  if (rinfo && OV.repOn) rinfo.textContent = he ? (he.name || he.id) : "未选用标定";
-  return OV.params;
+  if (replay) OV.repParams = params;
+  else OV.params = params;
+  const he = params && params.handeye;
+  const info = $(replay ? "#rp-overlay-info" : "#cap-overlay-info");
+  if (info && (replay ? OV.repOn : OV.capOn)) {
+    info.textContent = he ? (he.name || he.id) + (replay ? "" : " · 时间戳补偿 " + fmtMs(params.time_sync ? params.time_sync.timestamp_offset_ms : -he.offset_ms)) : "未选用标定";
+  }
+  return params;
 }
 
 /* 头环刚体：后端解析优先，其次名称匹配，最后取当前可跟踪刚体 */
@@ -498,7 +503,18 @@ function drawLiveOverlay(camIndex, host, t) {
   const c = S.cams[camIndex];
   if (!c || !c.octx) return;
   const P = OV.params;
-  if (!P || !P.handeye) { c.octx.clearRect(0, 0, 480, 300); return; }
+  if (!P || !P.handeye || !P.cameras || !P.cameras[String(camIndex)]) {
+    c.octx.clearRect(0, 0, 480, 300);
+    const info = $("#cap-overlay-info");
+    if (info) info.textContent = "投影等待标定参数就绪";
+    const now = performance.now();
+    if (!OV.liveRefreshing && now >= OV.liveRetryAt) {
+      OV.liveRetryAt = now + 2000;
+      OV.liveRefreshing = true;
+      refreshOverlay().finally(() => { OV.liveRefreshing = false; });
+    }
+    return;
+  }
   const sync = (S.rec && S.rec.state === "recording" && S.rec.timeSync) || P.time_sync;
   const off = sync ? -(Number(sync.timestamp_offset_ms) || 0) / 1000 : (Number(P.handeye.offset_ms) || 0) / 1000;
   /* 实时链路统一用主机接收时间（host）检索，避免相机与动捕各自的时间基准不同 */
@@ -518,7 +534,11 @@ async function toggleCapOverlay(on) {
     return;
   }
   const p = await refreshOverlay();
-  if (!p || !p.handeye) {
+  if (!p) {
+    if (info) info.textContent = "投影参数加载失败，等待自动重试";
+    return;
+  }
+  if (!p.handeye) {
     OV.capOn = false;
     $("#cap-overlay").checked = false;
     if (info) info.textContent = "未选用头眼标定";
