@@ -1487,9 +1487,12 @@ async function openSession(job, eid) {
     '<div class="cam-tools"><label class="chk"><input type="checkbox" id="rp-overlay"> ' +
     '显示手部投影</label><select id="rp-he" title="回放对比标定">' +
     '<option value="">本 Episode 标定</option></select>' +
+    '<label for="rp-view">显示</label><select id="rp-view" aria-label="回放相机显示模式">' +
+    '<option value="all" selected>四路视频</option>' +
+    [0, 1, 2, 3].map(i => '<option value="' + i + '">仅 CAM ' + i + '</option>').join('') + '</select>' +
     '<span id="rp-overlay-info" class="hint"></span></div>' +
     '<div class="replay-grid">' +
-    [0, 1, 2, 3].map((i) => '<div class="replay-cam"><canvas data-rc="' + i + '"></canvas>' +
+    [0, 1, 2, 3].map((i) => '<div class="replay-cam" data-replay-camera="' + i + '"><canvas data-rc="' + i + '"></canvas>' +
       '<canvas class="cam-overlay" data-rov="' + i + '" width="480" height="300"></canvas>' +
       '<span class="cam-label" data-projection-label="' + i + '">CAM ' + i + "</span></div>").join("") +
     "</div>" +
@@ -1576,6 +1579,7 @@ function initReplay(job, eid, timeline, meta) {
     pendingAck: false, forceSeek: false, generation: 0, buffering: false,
     pendingTarget: 0, pendingCameras: new Set(), availableThrough: 0,
     scrubbing: false, bufferingAt: null,
+    viewCamera: null,
     offsetMs: 0, alignmentRevision: timeline.alignment_revision,
     alignmentTotalMs: timeline.alignment_total_ms || 0, alignmentSaving: false,
     cameraIds: (timeline.cameras || []).filter((c) => c.frames > 0).map((c) => Number(c.camera)),
@@ -1596,6 +1600,12 @@ function initReplay(job, eid, timeline, meta) {
     return { cv, ctx: cv.getContext("2d"), key: "" };
   });
   OV.repCtx = $$("#modal-root canvas[data-rov]").map((cv) => cv.getContext("2d"));
+  const viewSelect = $("#rp-view");
+  for (const option of viewSelect.options) {
+    option.disabled = option.value !== "all" && !rp.cameraIds.includes(Number(option.value));
+  }
+  viewSelect.addEventListener("change", e => setReplayView(e.target.value));
+  setReplayView("all");
   OV.repGroups = {}; OV.repOrder = []; OV.repOn = false; OV.repHe = "";
   const heSel = $("#rp-he");
   if (heSel) {
@@ -1737,6 +1747,21 @@ function bindReplayMocapUI() {
     e.preventDefault();
     RP.zoom = Math.max(0.3, Math.min(4, RP.zoom * Math.exp(-e.deltaY * 0.001)));
   }, { passive: false });
+}
+
+function setReplayView(value) {
+  const rp = S.replay;
+  if (!rp) return;
+  const camera = value === "all" ? null : Number(value);
+  if (camera !== null && (!/^[0-3]$/.test(String(value)) || !rp.cameraIds.includes(camera))) return;
+  rp.viewCamera = camera;
+  $("#rp-view").value = camera === null ? "all" : String(camera);
+  $("#modal-root .replay-grid").classList.toggle("single-camera", camera !== null);
+  $("#modal-root .modal").classList.toggle("replay-focused", camera !== null);
+  for (const cell of $$("#modal-root [data-replay-camera]")) {
+    cell.hidden = camera !== null && Number(cell.dataset.replayCamera) !== camera;
+  }
+  // Existing canvases stay painted, including hidden cameras. No seek or decode restart.
 }
 
 function stopReplay() {
@@ -1955,6 +1980,12 @@ function paintReplay() {
     if (!best) best = cache[0];
     if (!best || cell.key === best.key) continue;
     try {
+      // Retain decoded detail when a camera is enlarged; projection stays in 480x300 space.
+      const width = Math.max(480, best.bmp.width || 480);
+      if (cell.cv.width !== width) {
+        cell.cv.width = width;
+        cell.cv.height = Math.round(width * 300 / 480);
+      }
       cell.ctx.drawImage(best.bmp, 0, 0, cell.cv.width, cell.cv.height);
       cell.key = best.key;  // 只在真正画成功后记录，避免绘制失败后永久跳过
       const label = $('[data-projection-label="' + i + '"]');
