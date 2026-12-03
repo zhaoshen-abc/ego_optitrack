@@ -41,20 +41,26 @@ def load(root):
                          "timestamps": [{"t": (int(t)-base)/1e9, "frame": int(fid)} for t, fid in zip(times, ids)]})
         arrays = {}
         def read(name, obj):
-            if isinstance(obj, h5py.Dataset) and (name.startswith(("mocap_state/", "head_state/", "hand_state/", "camera_extrinsics/", "distorted_camera_intrinsics/", "camera_params/", "time_stamp/"))):
+            if isinstance(obj, h5py.Dataset) and (name.startswith(("cam2cam_extrinsic/", "mocap_state/", "head_state/", "hand_state/", "camera_extrinsics/", "distorted_camera_intrinsics/", "camera_params/", "time_stamp/"))):
                 arrays[name] = obj[...]
         f.visititems(read)
         joints = f["meta_info/joint_names"].asstr()[...].tolist()
         gap = int(f["mocap_state"].attrs.get("max_gap_ns", 50_000_000)) if "mocap_state" in f else 50_000_000
-    return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height, "max_gap_ns": gap}
+        total = float(f.attrs.get("manual_alignment_total_ms", 0))
+        primary = f["meta_info/instruction_sub_camera"].asstr()[()] if "meta_info/instruction_sub_camera" in f else None
+    from .delivery_alignment import revision
+    return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height, "max_gap_ns": gap,
+        "hdf5_path": str(files[0]), "revision": revision(files[0]), "alignment_total_ms": total, "primary_camera": primary}
 
 
-def pose(data, t, camera=None):
+def pose(data, t, camera=None, offset_ms=0):
+    from .delivery_alignment import offset_ns, camera_locals
+    delta = offset_ns(offset_ms)
     a = data["arrays"]
     target = np.array([data["base"]+round(t*1e9)], dtype=np.int64)
     def sample(group, clock):
         times = a["time_stamp/"+clock]
-        query = replay_query(times, target)
+        query = replay_query(times, target-delta)
         origin = int(times[0]) if len(times) else 0
         segments = a.get("mocap_state/segment") if clock == "mocap_state" else None
         gap = data.get("max_gap_ns", 50_000_000) if clock == "mocap_state" else 50_000_000
@@ -77,6 +83,13 @@ def pose(data, t, camera=None):
         times = a["time_stamp/frame/"+name]
         row = int(np.argmin(np.abs(times-target[0])))
         ext = a.get("camera_extrinsics/"+name)
+        if delta:
+            from .delivery import qmatrix
+            local = camera_locals(data)[name]
+            h = np.eye(4)
+            h[:3,:3], h[:3,3] = qmatrix(hq), hp
+            corrected = h @ local if hv and hqv else np.full((4,4), np.nan)
+            ext = np.broadcast_to(corrected, (len(times),4,4))
         k = a.get("distorted_camera_intrinsics/"+name)
         if ext is None:
             result["projection_error"] = "HDF5 缺少该相机的世界姿态，需重新生成交付"

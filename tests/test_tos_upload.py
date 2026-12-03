@@ -196,6 +196,9 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(tos_upload.recover(), 1)
             self.assertEqual(tos_upload.wait(output, 5)["state"], "completed")
             self.assertEqual(tos_upload.recover(), 0)
+            util.write_json(str(output/"tos_upload.json"), {"state":"needs_upload"})
+            self.assertEqual(tos_upload.recover(), 0)
+            self.assertEqual(tos_upload.recover(queued_only=True), 0)
 
     def test_disabled_does_not_create_state(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(config, "TOS_ENABLED", False):

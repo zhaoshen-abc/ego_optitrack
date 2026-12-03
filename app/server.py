@@ -338,7 +338,7 @@ class App(object):
                 if not episodes.exists(job, eid):
                     self._reply(client, rid, False, "Episode 不存在")
                     return
-                for m in episodes.frame_message(job, eid, t, rid, msg.get("handeye_id")):
+                for m in episodes.frame_message(job, eid, t, rid, msg.get("handeye_id"), msg.get("offset_ms", 0)):
                     client.send(m)
                 self._reply(client, rid, True)
             else:
@@ -460,6 +460,8 @@ class App(object):
                 return detail
             if len(parts) == 5 and parts[4] == "timeline":
                 return episodes.timeline(job, eid)
+            if len(parts) == 5 and parts[4] == "alignment" and method == "POST":
+                return episodes.confirm_alignment(job, eid, body.get("offset_ms"), body.get("revision"))
             if len(parts) == 5 and parts[4] == "review" and method == "POST":
                 return episodes.set_review(job, eid, body.get("status"),
                                            body.get("note") or "", body.get("reviewer") or "")

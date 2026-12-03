@@ -49,12 +49,12 @@ def busy(output):
 
 
 @contextmanager
-def deletion_guard(output):
+def deletion_guard(output, action="删除"):
     """Cancel pending work and exclude upload startup until deletion finishes."""
     output = str(Path(output).resolve())
     with _LOCK:
         if output in _ACTIVE:
-            raise RuntimeError("该 Episode 正在上传，暂不可删除")
+            raise RuntimeError("该 Episode 正在上传，暂不可" + action)
         event = _CANCEL_EVENTS.get(output)
         if event is not None:
             event.set()
@@ -254,7 +254,7 @@ def recover(queued_only=False):
         if not output.is_dir() or ".staging-" in output.name:
             continue
         saved = status(output)
-        if queued_only and not saved:
+        if saved.get("state") == "needs_upload" or (queued_only and not saved):
             continue
         processing = util.read_json(str(control_path(output, "processing.json")), {}) or {}
         if processing.get("state") in ("queued", "running"):

@@ -177,10 +177,11 @@ def timeline(job, eid):
     root = _episode_root(job, eid)
     if compact(root):
         from .delivery_replay import load
-        ts, _ = load(root)
+        ts, data = load(root)
         return {"times": ts["cameras"][0]["timestamps"] and [f["t"] for f in ts["cameras"][0]["timestamps"]],
                 "cameras": [{"camera": c["camera"], "frames": len(c["timestamps"])} for c in ts["cameras"]],
-                "head": [], "left": [], "right": [], "source": "delivery_hdf5"}
+                "head": [], "left": [], "right": [], "source": "delivery_hdf5",
+                "alignment_revision": data["revision"], "alignment_total_ms": data["alignment_total_ms"]}
     ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
     if not ts or not ts.get("cameras"):
         return {"times": [], "head": [], "left": [], "right": []}
@@ -362,10 +363,10 @@ def replay_handeye(job, eid, he_id=None):
     return util.read_json(str(control_path(root, "calibration/handeye.json")), None) or handeye.active()
 
 
-def _replay_pose(entry, t, item):
+def _replay_pose(entry, t, item, offset_ms=0):
     if entry.get("delivery_data"):
         from .delivery_replay import pose
-        return pose(entry["delivery_data"], t)
+        return pose(entry["delivery_data"], t, offset_ms=offset_ms)
     offset = float((item or {}).get("offset_ms") or 0.0) / 1000.0
     row = _mocap_frame(entry, t + offset)
     return {"t": t, "mocap_t": row.get("t") if row else None,
@@ -375,13 +376,16 @@ def _replay_pose(entry, t, item):
             "hands": (row or {}).get("hands") or []}
 
 
-def frame_message(job, eid, t, request_id=None, he_id=None):
+def frame_message(job, eid, t, request_id=None, he_id=None, offset_ms=0):
     """按时间取四路最近帧，返回可直接 base64 显示的 JPEG。"""
     entry = _episode_cache(job, eid)
     if not entry:
         return None
     if not entry["cams"]:
         raise ValueError("Episode has no playable camera frames")
+    from .delivery_alignment import offset_ns
+    if offset_ns(offset_ms) and not entry.get("delivery_data"):
+        raise ValueError("Manual alignment requires published HDF5 replay")
     item = None if entry.get("delivery_data") else replay_handeye(job, eid, he_id)
     if entry.get("delivery_data") and he_id:
         raise ValueError("Published HDF5 replay uses its exported calibration; candidate comparison requires original data")
@@ -412,10 +416,10 @@ def frame_message(job, eid, t, request_id=None, he_id=None):
                         raise ValueError("Replay JPEG encode failed")
                     jpg = encoded.tobytes()
                 cam["last_index"], cam["last_jpeg"] = k, jpg
-        camera_pose = _replay_pose(entry, cam["times"][k], item)
+        camera_pose = _replay_pose(entry, cam["times"][k], item, offset_ms)
         if entry.get("delivery_data"):
             from .delivery_replay import pose
-            camera_pose = pose(entry["delivery_data"], cam["times"][k], cam["stream_name"])
+            camera_pose = pose(entry["delivery_data"], cam["times"][k], cam["stream_name"], offset_ms)
         yield {
             "type": "replay.camera",
             "episode_id": eid,
@@ -429,7 +433,7 @@ def frame_message(job, eid, t, request_id=None, he_id=None):
             "image": "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii"),
         }
 
-    pose = _replay_pose(entry, t, item)
+    pose = _replay_pose(entry, t, item, offset_ms)
     if pose:
         yield {
             "type": "replay.pose",
@@ -531,6 +535,42 @@ def trigger_upload_all():
                 errors.append({"episode": "%s/%s" % (job_slug, eid), "error": str(exc)})
     util.log("批量上传触发: triggered=%d skipped=%d errors=%d" % (triggered, skipped, len(errors)))
     return {"triggered": triggered, "skipped": skipped, "errors": errors}
+
+
+def confirm_alignment(job, eid, offset_ms, revision):
+    from .delivery_alignment import correct
+    from .postprocess import session_guard, busy
+    from .recorder import RECORDER
+    from . import tos_upload
+    if not exists(job, eid):
+        raise KeyError("Episode 不存在")
+    root = _episode_root(job, eid)
+    if not compact(root):
+        raise ValueError("Manual alignment requires a completed published HDF5")
+    with session_guard():
+        if busy(root) or (RECORDER.recording and RECORDER.eid == eid and RECORDER.job == job):
+            raise RuntimeError("Episode is recording or processing; cannot edit alignment")
+        # Exclude active uploads; pending uploads must not send a partially edited payload.
+        with tos_upload.deletion_guard(root, action="保存时间补偿"):
+            report, validation = correct(root, offset_ms, revision, state_root(root)/"alignment_backups")
+            manifest = util.read_json(os.path.join(root, "source_manifest.json"), {})
+            manifest["manual_alignment"] = report
+            util.write_json(os.path.join(root, "source_manifest.json"), manifest)
+            util.write_json(os.path.join(root, "validation_report.json"), validation)
+            util.write_json(str(state_root(root)/"alignment_backups"/(report["id"]+".json")), report)
+            # Existing cloud payload/checkpoints are stale. Do not auto-upload edits.
+            checkpoint = control_path(root, "tos_upload.json")
+            saved_upload = util.read_json(str(checkpoint), {}) or {}
+            if saved_upload:
+                saved_upload.update(state="needs_upload", uploaded=[], uploaded_hashes={}, current_file=None, error=None)
+                util.write_json(str(checkpoint), saved_upload)
+            from .delivery_replay import load
+            _, data = load(root)
+            with CACHE_LOCK:
+                entry = CACHE.get((job, eid))
+                if entry:
+                    entry["delivery_data"] = data
+            return {"ok": True, "revision": data["revision"], "total_ms": report["total_ms"], "report": report}
 
 
 def delete_episode(job, eid):

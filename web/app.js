@@ -1281,7 +1281,7 @@ function renderSessions() {
   const ptag = { queued: ["排队中", ""], running: ["进行中…", "warn"],
     completed: ["已完成", "pass"], failed: ["失败", "fail"] };
   const utag = { paused: ["已暂停", ""], queued: ["排队中", ""], running: ["上传中…", "warn"],
-    completed: ["已上传", "pass"], failed: ["失败", "fail"], disabled: ["未启用", ""] };
+    completed: ["已上传", "pass"], needs_upload: ["已修改，待重新上传", "warn"], failed: ["失败", "fail"], disabled: ["未启用", ""] };
   tbody.innerHTML = S.sessions.map((s) => {
     const q = qtag[s.quality_status] || ["—", ""];
     const r = rtag[s.review_status] || rtag.unchecked;
@@ -1499,6 +1499,13 @@ async function openSession(job, eid) {
     '<span class="replay-status" id="rp-status" role="status"></span>' +
     '<select id="rp-speed" style="padding:4px 6px"><option value="0.5">0.5×</option>' +
     '<option value="1" selected>1×</option><option value="2">2×</option></select></div>' +
+    '<div class="replay-alignment"><span>本次动捕时间戳补偿</span>' +
+    '<button class="btn small" id="rp-offset-minus">−15 ms</button>' +
+    '<input id="rp-offset" aria-label="动捕时间戳补偿毫秒" type="range" min="-500" max="500" step="1" value="0">' +
+    '<button class="btn small" id="rp-offset-plus">+15 ms</button>' +
+    '<output id="rp-offset-value">0 ms</output><button class="btn small primary" id="rp-offset-confirm">确认写入 H5</button>' +
+    '<span class="tip" id="rp-offset-saved"></span></div>' +
+    '<div class="tip">正值将动捕时间戳后移：图像 t 查询动捕 t−offset。调整仅预览，确认后保存；无支持的边界标为无效。</div>' +
     '<div class="tip" id="rp-tip">拖动进度条或点击播放开始回放</div>' +
     '<div class="replay-mocap">' +
     '<div class="replay-mocap-head"><span>头手位姿</span>' +
@@ -1569,9 +1576,21 @@ function initReplay(job, eid, timeline, meta) {
     pendingAck: false, forceSeek: false, generation: 0, buffering: false,
     pendingTarget: 0, pendingCameras: new Set(), availableThrough: 0,
     scrubbing: false, bufferingAt: null,
+    offsetMs: 0, alignmentRevision: timeline.alignment_revision,
+    alignmentTotalMs: timeline.alignment_total_ms || 0, alignmentSaving: false,
     cameraIds: (timeline.cameras || []).filter((c) => c.frames > 0).map((c) => Number(c.camera)),
   };
   S.replay = rp;
+  const alignmentSupported = timeline.source === "delivery_hdf5";
+  for (const id of ["#rp-offset", "#rp-offset-minus", "#rp-offset-plus", "#rp-offset-confirm"]) {
+    $(id).disabled = !alignmentSupported;
+  }
+  $("#rp-offset-saved").textContent = alignmentSupported ? "已保存累计 " + rp.alignmentTotalMs.toFixed(3) + " ms" : "交付 H5 完成后可调节";
+  $("#rp-offset").addEventListener("input", e => setReplayOffset(Number(e.target.value)));
+  $("#rp-offset").addEventListener("change", () => seekNow(true));
+  $("#rp-offset-minus").addEventListener("click", () => setReplayOffset(rp.offsetMs - 15));
+  $("#rp-offset-plus").addEventListener("click", () => setReplayOffset(rp.offsetMs + 15));
+  $("#rp-offset-confirm").addEventListener("click", confirmReplayOffset);
   rp.cells = $$("#modal-root canvas[data-rc]").map((cv, i) => {
     cv.width = 480; cv.height = 300;
     return { cv, ctx: cv.getContext("2d"), key: "" };
@@ -1724,6 +1743,7 @@ function stopReplay() {
   const rp = S.replay;
   if (!rp) return;
   cancelAnimationFrame(rp.raf);
+  if (rp.alignmentTimer) clearTimeout(rp.alignmentTimer);
   for (const cache of rp.caches) {
     for (const item of cache) { try { item.bmp.close(); } catch (e) {} }
     cache.length = 0;
@@ -1775,9 +1795,57 @@ function pruneReplayCaches(rp, winSec) {
   }
 }
 
+function setReplayOffset(value) {
+  const rp = S.replay;
+  if (!rp || rp.alignmentSaving || !Number.isFinite(value)) return;
+  rp.offsetMs = Math.max(-500, Math.min(500, Math.round(value)));
+  $("#rp-offset").value = String(rp.offsetMs);
+  $("#rp-offset-value").textContent = (rp.offsetMs > 0 ? "+" : "") + rp.offsetMs + " ms";
+  clearTimeout(rp.alignmentTimer);
+  // Invalidate immediately; coalesce slider input before fetching new projections.
+  rp.generation += 1;
+  rp.forceSeek = true;
+  rp.alignmentTimer = setTimeout(() => { if (S.replay === rp) seekNow(true); }, 80);
+}
+
+async function confirmReplayOffset() {
+  const rp = S.replay;
+  if (!rp || rp.alignmentSaving || !rp.offsetMs) return;
+  if (!confirm("将动捕时间戳补偿 " + rp.offsetMs + " ms 写入 H5？原 H5 会备份，四路相机世界姿态同步重建。已上传数据需重新上传。")) return;
+  const wasPlaying = rp.playing;
+  rp.playing = false;
+  rp.alignmentSaving = true;
+  clearTimeout(rp.alignmentTimer);
+  rp.generation += 1;
+  rp.forceSeek = true;
+  for (const id of ["#rp-offset", "#rp-offset-minus", "#rp-offset-plus", "#rp-offset-confirm"]) $(id).disabled = true;
+  try {
+    const result = await API("/api/episodes/" + rp.job + "/" + rp.eid + "/alignment", {
+      method: "POST", body: JSON.stringify({offset_ms: rp.offsetMs, revision: rp.alignmentRevision}),
+    });
+    if (S.replay !== rp) return;
+    rp.alignmentRevision = result.revision;
+    rp.alignmentTotalMs = result.total_ms;
+    rp.offsetMs = 0;
+    $("#rp-offset").value = "0";
+    $("#rp-offset-value").textContent = "0 ms";
+    $("#rp-offset-saved").textContent = "已保存累计 " + result.total_ms.toFixed(3) + " ms";
+    toast("H5 时间补偿已保存，原文件已备份；需要手动重新上传");
+    loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+  finally {
+    rp.alignmentSaving = false;
+    if (S.replay === rp) {
+      for (const id of ["#rp-offset", "#rp-offset-minus", "#rp-offset-plus", "#rp-offset-confirm"]) $(id).disabled = false;
+      rp.playing = wasPlaying;
+      seekNow(true);
+    }
+  }
+}
+
 function seekNow(force) {
   const rp = S.replay;
-  if (!rp) return;
+  if (!rp || rp.alignmentSaving) return;
   const now = performance.now();
   if (force) {
     rp.generation += 1;
@@ -1798,7 +1866,7 @@ function seekNow(force) {
   rp.pendingCameras = new Set();
   rp.seq += 1;
   rp.pending = sendWS("replay.seek", { episode_id: rp.eid, job_name: rp.job, time_s: target,
-    handeye_id: OV.repHe || null });
+    handeye_id: OV.repHe || null, offset_ms: rp.offsetMs || 0 });
   if (!rp.pending) replayError("回放连接已断开，请等待服务重新连接后重试");
   rp.pendingAt = now;
   updateRange();
@@ -1928,7 +1996,7 @@ function replayFeed(m) {
   if (i < 0 || i > 3) return;
   const t = Number(m.t);
   if (!isFinite(t)) return;
-  const key = i + "|" + m.frame_id + "|" + t;
+  const key = i + "|" + m.frame_id + "|" + t + "|" + rp.generation;
   if (rp.caches[i].some((item) => item.key === key)) { rp.pendingCameras.add(i); return; }
   const params = OV.repParams;
   rp.inflight += 1;

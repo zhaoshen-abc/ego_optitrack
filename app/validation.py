@@ -7,10 +7,10 @@ from pathlib import Path
 from .delivery import CSV_COLUMNS, libraries, transform
 
 
-def validate_episode(directory):
+def validate_episode(directory, hdf5_path=None):
     np, h5py = libraries()
     directory = Path(directory)
-    files = list(directory.glob("episode_*.hdf5"))
+    files = [Path(hdf5_path)] if hdf5_path is not None else list(directory.glob("episode_*.hdf5"))
     errors, warnings = [], []
     if len(files) != 1:
         return {"errors": ["Expected one HDF5 per episode directory"], "warnings": [],
@@ -57,6 +57,12 @@ def validate_episode(directory):
         joints = f["meta_info/joint_names"].asstr()[:].tolist()
         j = len(joints)
         if "mocap_state" in f:
+            if "mocap_state/head_to_camera" in f:
+                for name, matrix in f["mocap_state/head_to_camera"].items():
+                    try:
+                        transform(matrix[:], name)
+                    except ValueError:
+                        errors.append("Invalid stored head-to-camera transform: " + name)
             required_source = ["time_stamp/mocap_state", "mocap_state/segment", "mocap_state/source_row_index"]
             for group in ("head", "hand/left", "hand/right"):
                 required_source.extend("mocap_state/"+group+"/"+key for key in ("pos", "ori", "valid"))

@@ -257,6 +257,9 @@ textarea{resize:vertical;font-family:Consolas,monospace;font-size:12px}
   padding:2px 6px;border-radius:4px;color:#dbe7f3}
 .replay-bar{display:flex;align-items:center;gap:10px;margin-top:10px}
 .replay-bar input[type=range]{flex:1}
+.replay-alignment{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.replay-alignment input[type=range]{flex:1;min-width:160px}
+.replay-alignment output{min-width:64px;text-align:right;font-variant-numeric:tabular-nums}
 .replay-time{font-family:Consolas,monospace;font-size:12px;color:var(--muted)}
 .replay-status{min-width:3em;font-size:12px;color:var(--muted)}
 #rp-play{min-width:5em}
