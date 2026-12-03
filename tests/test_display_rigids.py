@@ -1,6 +1,8 @@
 import copy
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +13,27 @@ from app.sensors.mocap import MocapSource
 
 
 class DisplayRigidTests(unittest.TestCase):
+    def test_optional_triangle_export_preserves_missing_tracking_and_source_indices(self):
+        from app.delivery import export_triangle_iron
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/"mocap").mkdir()
+            path = root/"mocap/frames.jsonl"
+            rows = [{"frame": i, "ts_us": i*1000} for i in range(3)]
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+            self.assertEqual(export_triangle_iron(root, root, 0, 3, {}), 0)
+            self.assertFalse((root/"triangle_iron_pose.json").exists())
+            rows[1]["triangle_iron"] = {"7": {"track": False}}
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+            self.assertEqual(export_triangle_iron(root, root, 1, 2, {"offset_ns": 123}), 1)
+            payload = json.loads((root/"triangle_iron_pose.json").read_text())
+            sample = payload["samples"][0]
+            self.assertEqual(sample["source_row_index"], 1)
+            self.assertEqual(sample["timestamp_ns"], 1000000)
+            self.assertFalse(sample["tracking_valid"])
+            self.assertIsNone(sample["position"])
+            self.assertEqual(payload["mocap_clock_mapping_at_export"], {"offset_ns": 123})
+
     def test_explicit_asset_marker_ids_override_encoded_id_assumption(self):
         source = MocapSource()
         source._apply_assets({"rigidBodies": [{"Id":8,"Name":"三角铁","MarkerIds":[101,205,309]}]})
@@ -72,6 +95,8 @@ class DisplayRigidTests(unittest.TestCase):
         r.add_mocap(frame, source.names)
         written = json.loads(r.mocap_fh.getvalue())
         self.assertNotIn("7", written["rigids"])
+        self.assertEqual(written["triangle_iron"]["7"]["p"], live["7"]["p"])
+        self.assertEqual(written["triangle_iron"]["7"]["markers"], live["7"]["markers"])
         self.assertEqual(written["rigids"]["0"], {"p":[1,2,3],"q":[0,0,0,1],"track":True,"markers":[[1,2,3],None,None]})
         self.assertEqual(written["markers"], [[20000,1,2,3]])
         self.assertEqual(written["hands"],frame["hands"])

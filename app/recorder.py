@@ -210,7 +210,7 @@ class Recorder(object):
                                          for r in (state.get_state().get("rigids") or [])})
             if any(str(settings.get(role)) in excluded for role in
                    ("head_rigid", "left_hand_rigid", "right_hand_rigid")):
-                raise ValueError("三角铁仅供实时显示，不能绑定为采集头环或手部刚体")
+                raise ValueError("三角铁单独记录，不能绑定为采集头环或手部刚体")
             job_slug, eid = next_episode(task.get("name") or task.get("id") or "untitled", device)
             root = os.path.join(config.EPISODES_DIR, job_slug, eid)
             for sub in ("rgb", "hand_gt", "head_pose", "calibration", "alignment",
@@ -322,6 +322,10 @@ class Recorder(object):
                    "ts_us": frame["ts_us"], "rigids": rigids,
                    "hands": frame.get("hands") or [],
                    "markers": recorded_markers(frame.get("markers") or [], excluded, marker_ids)}
+            auxiliary = {str(rid): dict(rb, name="三角铁")
+                         for rid, rb in frame["rigids"].items() if str(rid) in excluded}
+            if auxiliary:
+                row["triangle_iron"] = auxiliary
             try:
                 self.mocap_fh.write(json.dumps(row, ensure_ascii=False,
                                                separators=(",", ":")) + "\n")

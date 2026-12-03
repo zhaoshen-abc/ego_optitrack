@@ -283,6 +283,36 @@ def point(row, require_confidence=True):
     return p/1000 if pv else np.full(3, np.nan), q/np.linalg.norm(q) if qv else np.full(4, np.nan), pv, qv
 
 
+def export_triangle_iron(root, out, start, stop, clock_mapping):
+    """Preserve raw SDK poses and clock; never interpolate or invent tracking."""
+    from .workload import idle_batches
+    samples = []
+    with open(root/"mocap/frames.jsonl", encoding="utf-8") as stream:
+        for index, line in enumerate(idle_batches(line for line in stream if line.strip())):
+            if index >= stop:
+                break
+            if index < start:
+                continue
+            row = json.loads(line)
+            for rid, rigid in (row.get("triangle_iron") or {}).items():
+                samples.append({"source_row_index": index, "source_frame_index": row["frame"],
+                    "timestamp_ns": int(row["ts_us"])*1000, "host": row.get("host"),
+                    "segment": row.get("segment", 0), "rigid_id": str(rid),
+                    "name": "三角铁", "position": rigid.get("p"),
+                    "orientation": rigid.get("q"), "tracking_valid": bool(rigid.get("track", False)),
+                    "markers": rigid.get("markers")})
+    if not samples:
+        return 0
+    write_json(out/"triangle_iron_pose.json", {
+        "schema": "triangle-iron-pose-v1", "coordinate_frame": "original_mocap",
+        "position_unit": "mm", "quaternion_order": "xyzw",
+        "timestamp_clock": "original mocap device; no time correction applied",
+        "mocap_clock_mapping_at_export": clock_mapping,
+        "time_alignment": "Apply the delivery mocap clock mapping once; timestamp offset may be updated in HDF5",
+        "samples": samples})
+    return len(samples)
+
+
 def load_mocap(root, meta, cfg, warnings):
     from .workload import idle_batches
     np, _ = libraries()
@@ -305,6 +335,7 @@ def load_mocap(root, meta, cfg, warnings):
         warnings.append("Mocap clock mapping is uncalibrated; device epochs used unchanged")
     times = clock_ns([int(r["ts_us"]) for r in rows], mapping)
     cfg["_mocap_timestamp_offset_ms"] = float(mapping.get("offset_ns", 0))/1e6
+    cfg["_mocap_clock_mapping"] = mapping
     if np.any(np.diff(times) <= 0):
         raise ValueError("Non-increasing mocap device timestamps")
     segments = [r.get("segment", 0) for r in rows]
@@ -799,6 +830,10 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
                 stop = min(len(times), int(np.searchsorted(times, video_hi, side="right"))+1)
                 source_indices = np.arange(start, stop)
                 source_times = times[source_indices]
+                triangle_samples = export_triangle_iron(root, out, start, stop, cfg["_mocap_clock_mapping"])
+                if triangle_samples:
+                    episode["triangle_iron"] = {"file": "triangle_iron_pose.json", "samples": triangle_samples,
+                                               "timestamp_clock": "original mocap device"}
                 episode["mocap_state"] = {"samples": len(source_indices), "clock": "camera-aligned; mapping applied once",
                     "source_row_range": [start, stop], "boundary_support_samples": True,
                     "max_gap_ms": cfg["max_state_gap_ms"], "position_unit": "m", "quaternion_order": "xyzw"}

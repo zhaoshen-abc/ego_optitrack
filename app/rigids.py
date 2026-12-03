@@ -1,4 +1,4 @@
-"""Scene helpers that are visible live but excluded from recording payloads."""
+"""Scene helpers excluded from head/hand payloads; optionally exported separately."""
 
 DISPLAY_ONLY_NAMES = frozenset({"三角铁"})
 

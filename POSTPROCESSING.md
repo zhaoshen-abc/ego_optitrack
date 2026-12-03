@@ -373,3 +373,21 @@ compare against a separate diagnostic recording with `EGO_IMU_ENABLED=0` and a
 collector restart. The latter deliberately lacks IMU and is not production data.
 Also compare direct USB 3.x connection versus the current hub/cable. Keep the
 resulting source manifests so SDK delivery gaps can be distinguished from writes.
+
+### Optional triangle-iron pose sidecar
+
+New recordings retain the rigid named `三角铁` separately from head/hand states.
+When present in the exported source support interval, `triangle_iron_pose.json`
+is published beside the HDF5 and included in the same TOS payload. When absent,
+no additional file is created. Existing deliveries that discarded this rigid
+cannot recover its measured poses.
+
+The sidecar preserves original mocap coordinates in millimeters, `xyzw`
+quaternions, tracking status, measured marker slots (including missing slots),
+source row/frame indices and original device timestamps in nanoseconds. No
+spatial transform, interpolation or timestamp shift is applied to these samples.
+`mocap_clock_mapping_at_export` records the export's affine clock mapping; apply
+it once to align with cameras. If HDF5 alignment is subsequently adjusted, use
+its current `mocap_timestamp_offset_ms` instead of the export snapshot offset.
+The sidecar intentionally remains raw when HDF5 timing is edited. Tracking false
+or missing poses must not be interpreted as valid measured rigid poses.

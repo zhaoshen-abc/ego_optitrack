@@ -70,6 +70,12 @@ class UploadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/"episodes"/"task"/"episode_000001_20261202T113459_device"
             fixture(output)
+            mocap = output/"mocap/frames.jsonl"
+            rows = [json.loads(line) for line in mocap.read_text().splitlines()]
+            for row in rows:
+                row["triangle_iron"] = {"7": {"p": [1,2,3], "q": [0,0,0,1],
+                    "track": True, "markers": [[1,2,3],None,[4,5,6]]}}
+            mocap.write_text("\n".join(json.dumps(row) for row in rows)+"\n")
             metadata = json.loads((output/"metadata.json").read_text())
             metadata["session_uuid"] = "recording-one"
             (output/"metadata.json").write_text(json.dumps(metadata))
@@ -81,7 +87,12 @@ class UploadTests(unittest.TestCase):
             (output/"rgb/frame_timestamps.json").write_text(json.dumps(timestamps))
             convert_session(output, output, {"unified_directory": True, "compact_directory": True})
             expected = {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}
-            self.assertEqual(len(expected), 9)
+            self.assertEqual(len(expected), 10)
+            triangle = json.loads((output/"triangle_iron_pose.json").read_text())
+            self.assertEqual(triangle["position_unit"], "mm")
+            self.assertEqual(triangle["samples"][0]["position"], [1,2,3])
+            self.assertEqual(triangle["samples"][0]["markers"], [[1,2,3],None,[4,5,6]])
+            self.assertEqual(triangle["samples"][0]["timestamp_ns"], rows[0]["ts_us"]*1000)
             tos_upload.enqueue(output)
             self.assertEqual(tos_upload.wait(output, 10)["state"], "completed")
             keys = {call.kwargs["key"] for call in self.client.upload_file.call_args_list}

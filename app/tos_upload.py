@@ -76,6 +76,8 @@ def payload_files(directory):
         if len(files) != 1:
             raise ValueError("Expected exactly one delivery HDF5")
         files += [directory/name for name in ("images_manifest.json", "source_manifest.json", "validation_report.json")]
+        if (directory/"triangle_iron_pose.json").is_file():
+            files.append(directory/"triangle_iron_pose.json")
         files += list((directory/"rgb").glob("CAMERA_*.avi"))
         files += list((directory/"imu").glob("IMU_*.csv"))
         if not all(file.is_file() for file in files) or not list((directory/"imu").glob("IMU_*.csv")):
