@@ -232,7 +232,14 @@ def overlay_payload(sid=None, he_id=None, job=None, eid=None):
               "offset_ms": item.get("offset_ms"),
               "T_cam0_head": item.get("T_cam0_head"),
               "source": item.get("source") or "active"}
+    from . import time_sync
+    sync = (episodes.get_metadata(job, eid) or {}).get("time_sync") if job and eid else None
+    if sync is None:
+        sync = {"timestamp_offset_ms": -float((item or {}).get("offset_ms") or 0)} if job and eid else time_sync.current()
+    if he:
+        he["offset_ms"] = -sync["timestamp_offset_ms"]
     return {"reference": "cam0", "handeye": he, "cameras": cameras,
+            "time_sync": sync,
             "head_rigid": resolve_head_rigid()}
 
 
@@ -370,6 +377,8 @@ class App(object):
     # ------------------------------------------------------------ REST 处理
     def api(self, method, path, query, body):
         if path == "/api/bootstrap":
+            from . import time_sync
+            time_sync.current()
             settings = config.load_settings()
             frame = state.get_state().get("latest_mocap") or {}
             return {
@@ -386,6 +395,9 @@ class App(object):
             }
         if path == "/api/status":
             return state.snapshot()
+        if path == "/api/time-sync":
+            from . import time_sync
+            return time_sync.current()
         if path == "/api/settings":
             if method == "POST":
                 return config.save_settings(body)

@@ -181,7 +181,8 @@ def timeline(job, eid):
         return {"times": ts["cameras"][0]["timestamps"] and [f["t"] for f in ts["cameras"][0]["timestamps"]],
                 "cameras": [{"camera": c["camera"], "frames": len(c["timestamps"])} for c in ts["cameras"]],
                 "head": [], "left": [], "right": [], "source": "delivery_hdf5",
-                "alignment_revision": data["revision"], "alignment_total_ms": data["alignment_total_ms"]}
+                "alignment_revision": data["revision"], "alignment_total_ms": data["alignment_total_ms"],
+                "timestamp_offset_ms": data["timestamp_offset_ms"]}
     ts = util.read_json(str(control_path(root, "rgb/frame_timestamps.json")), None)
     if not ts or not ts.get("cameras"):
         return {"times": [], "head": [], "left": [], "right": []}
@@ -357,10 +358,12 @@ def _nearest(times, t):
 
 
 def replay_handeye(job, eid, he_id=None):
-    if he_id:
-        return handeye.active() if he_id == "active" else handeye.get(he_id)
     root = _episode_root(job, eid)
-    return util.read_json(str(control_path(root, "calibration/handeye.json")), None) or handeye.active()
+    original = util.read_json(str(control_path(root, "calibration/handeye.json")), None) or handeye.active()
+    record = (handeye.active() if he_id == "active" else handeye.get(he_id)) if he_id else original
+    sync = (get_metadata(job, eid) or {}).get("time_sync")
+    query_offset = -sync["timestamp_offset_ms"] if sync else (original or {}).get("offset_ms", 0)
+    return dict(record, offset_ms=query_offset) if record else None
 
 
 def _replay_pose(entry, t, item, offset_ms=0):
@@ -538,7 +541,7 @@ def trigger_upload_all():
 
 
 def confirm_alignment(job, eid, offset_ms, revision):
-    from .delivery_alignment import correct
+    from .delivery_alignment import correct, offset_ns, revision as file_revision
     from .postprocess import session_guard, busy
     from .recorder import RECORDER
     from . import tos_upload
@@ -550,9 +553,21 @@ def confirm_alignment(job, eid, offset_ms, revision):
     with session_guard():
         if busy(root) or (RECORDER.recording and RECORDER.eid == eid and RECORDER.job == job):
             raise RuntimeError("Episode is recording or processing; cannot edit alignment")
+        from .delivery_replay import load
+        _, original_data = load(root)
+        if not original_data["time_sync_known"]:
+            raise ValueError("无法确认原 H5 已应用的时间补偿，不能记录为后续采集状态")
+        if revision != file_revision(original_data["hdf5_path"]):
+            raise ValueError("HDF5 changed; reopen replay before confirming another correction")
+        from . import time_sync
+        if not offset_ns(offset_ms):
+            sync = time_sync.record(original_data["timestamp_offset_ms"], {"job": job, "episode": eid, "delta_ms":0})
+            return {"ok":True, "revision":revision, "total_ms":original_data["alignment_total_ms"], "time_sync":sync,
+                    "report":{"delta_ms":0, "modified_datasets":[]}}
         # Exclude active uploads; pending uploads must not send a partially edited payload.
         with tos_upload.deletion_guard(root, action="保存时间补偿"):
             report, validation = correct(root, offset_ms, revision, state_root(root)/"alignment_backups")
+            sync = time_sync.record(report["timestamp_offset_ms"], {"job": job, "episode": eid, "alignment_id": report["id"]})
             manifest = util.read_json(os.path.join(root, "source_manifest.json"), {})
             manifest["manual_alignment"] = report
             util.write_json(os.path.join(root, "source_manifest.json"), manifest)
@@ -570,7 +585,7 @@ def confirm_alignment(job, eid, offset_ms, revision):
                 entry = CACHE.get((job, eid))
                 if entry:
                     entry["delivery_data"] = data
-            return {"ok": True, "revision": data["revision"], "total_ms": report["total_ms"], "report": report}
+            return {"ok": True, "revision": data["revision"], "total_ms": report["total_ms"], "report": report, "time_sync": sync}
 
 
 def delete_episode(job, eid):

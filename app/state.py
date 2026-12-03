@@ -50,6 +50,7 @@ def snapshot():
             "camera_fps": [round(float(x), 1) for x in STATE["camera_fps"]],
             "rigids": list(STATE["rigids"]),
             "meta": dict(STATE["meta"]),
+            "time_sync": dict(STATE.get("time_sync") or {}),
             "message": status_message(),
         }
 

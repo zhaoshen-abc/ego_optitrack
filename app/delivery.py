@@ -295,12 +295,16 @@ def load_mocap(root, meta, cfg, warnings):
         raise ValueError("No original mocap frames")
     mapping = dict(cfg["mocap_clock"])
     he = calibration_json(root, "handeye", cfg)
-    if not mapping and he.get("offset_ms") is not None:
+    if meta.get("time_sync") is not None:
+        mapping["offset_ns"] = round(float(meta["time_sync"]["timestamp_offset_ms"])*1e6)
+        warnings.append("Mocap clock uses the recording's independent time-sync snapshot")
+    elif not mapping and he.get("offset_ms") is not None:
         mapping["offset_ns"] = -round(float(he["offset_ms"])*1e6)
         warnings.append("Mocap clock uses recording handeye offset; verify absolute clock/drift calibration")
     elif not mapping:
         warnings.append("Mocap clock mapping is uncalibrated; device epochs used unchanged")
     times = clock_ns([int(r["ts_us"]) for r in rows], mapping)
+    cfg["_mocap_timestamp_offset_ms"] = float(mapping.get("offset_ns", 0))/1e6
     if np.any(np.diff(times) <= 0):
         raise ValueError("Non-increasing mocap device timestamps")
     segments = [r.get("segment", 0) for r in rows]
@@ -752,6 +756,7 @@ def convert_session(root, destination, patch=None, progress=None, source_origin=
             hdf_name = (destination.name if destination.name.startswith("episode_") else "episode_data")+".hdf5" if cfg["compact_directory"] else ("episode_data.hdf5" if cfg["unified_directory"] else out.name+".hdf5")
             with h5py.File(out/hdf_name, "w") as f:
                 f.attrs["delivery_schema"] = "ego-delivery-v1"
+                f.attrs["mocap_timestamp_offset_ms"] = cfg["_mocap_timestamp_offset_ms"]
                 f.attrs["strict_compliant"] = False
                 basic = {"data_source": cfg["data_source"], "embodiment": cfg["embodiment"],
                          "fps": float(meta.get("fps", {}).get("video", 30)),

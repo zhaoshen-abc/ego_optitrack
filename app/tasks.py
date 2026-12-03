@@ -2,6 +2,7 @@
 """采集任务：创建、审批、状态流转与进度统计。"""
 import threading
 import time
+import math
 
 from . import config, episodes, util
 
@@ -22,6 +23,10 @@ def _load():
     if not data:
         data = {"version": 1, "tasks": []}
     data.setdefault("tasks", [])
+    for task in data["tasks"]:
+        if "target_count" not in task:
+            per_episode = float(task.get("duration_per_session") or 0)
+            task["target_count"] = max(0, math.ceil(float(task.get("target_duration") or 0)/per_episode)) if per_episode > 0 else 0
     return data
 
 
@@ -49,7 +54,7 @@ def list_tasks(with_progress=True):
             t["progress"] = {
                 "episodes": s.get("episodes", 0),
                 "duration": round(s.get("duration", 0.0), 1),
-                "target": float(t.get("target_duration") or 0),
+                "target": int(t.get("target_count") or 0),
             }
     return tasks
 
@@ -66,6 +71,7 @@ def create_task(payload):
     name = (payload.get("name") or "").strip()
     if not name:
         raise ValueError("任务名称不能为空")
+    target_count = _target_count(payload.get("target_count"))
     now = util.now_iso()
     with LOCK:
         data = _load()
@@ -77,7 +83,7 @@ def create_task(payload):
             "hand_requirement": payload.get("hand_requirement") or "both",
             "occlusion": (payload.get("occlusion") or "").strip(),
             "duration_per_session": int(payload.get("duration_per_session") or 0),
-            "target_duration": int(payload.get("target_duration") or 0),
+            "target_count": target_count,
             "notes": (payload.get("notes") or "").strip(),
             "status": "pending",
             "creator": (payload.get("creator") or "").strip(),
@@ -91,10 +97,20 @@ def create_task(payload):
     return task
 
 
+def _target_count(value):
+    try:
+        count = float(value)
+    except (ValueError, TypeError):
+        raise ValueError("目标数据量必须为正整数") from None
+    if isinstance(value, bool) or not math.isfinite(count) or count < 1 or not count.is_integer():
+        raise ValueError("目标数据量必须为正整数")
+    return int(count)
+
+
 def update_task(task_id, payload):
     """修改任务配置（不改动状态、创建人与创建时间）。"""
     editable = ("name", "description", "scene", "hand_requirement", "occlusion",
-                "duration_per_session", "target_duration", "notes")
+                "duration_per_session", "target_count", "notes")
     with LOCK:
         data = _load()
         for t in data["tasks"]:
@@ -108,7 +124,10 @@ def update_task(task_id, payload):
             for key in editable:
                 if key == "name" or key not in payload:
                     continue
-                if key in ("duration_per_session", "target_duration"):
+                if key == "target_count":
+                    t[key] = _target_count(payload[key])
+                    t.pop("target_duration", None)
+                elif key == "duration_per_session":
                     t[key] = int(payload.get(key) or 0)
                 else:
                     t[key] = (payload.get(key) or "").strip()

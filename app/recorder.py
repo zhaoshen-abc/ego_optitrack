@@ -192,6 +192,7 @@ class Recorder(object):
                 "episode_id": self.eid,
                 "job_name": self.job,
                 "elapsed": round(self.elapsed(), 2),
+                "time_sync": dict(self.meta.get("time_sync") or {}) if self.recording else None,
                 "mocap_frames": self.mocap_count,
                 "camera_frames": {str(i): len(v) for i, v in self.cam_times.items()},
             }
@@ -203,6 +204,8 @@ class Recorder(object):
                 raise RuntimeError("正在录制中")
             handeye.active_id()
             settings = config.load_settings()
+            from . import time_sync
+            sync_snapshot = time_sync.current()
             excluded = display_only_ids({r["id"]: r.get("name")
                                          for r in (state.get_state().get("rigids") or [])})
             if any(str(settings.get(role)) in excluded for role in
@@ -260,6 +263,7 @@ class Recorder(object):
                                 for r in (state.get_state().get("rigids") or [])
                                 if not display_only(r.get("name"))},
                 "sync_method": "software-nearest-neighbor",
+                "time_sync": sync_snapshot,
                 "cameras": [{"camera": i, "stream_name": n} for i, n in enumerate(CAM_NAMES)],
             }
             util.write_json(os.path.join(root, "metadata.json"), self.meta)

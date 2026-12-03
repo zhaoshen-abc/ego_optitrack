@@ -8,6 +8,7 @@ data/*.tmp
 data/*.7z
 data/*.zip
 data/settings.json
+data/time_sync.json
 data/tasks.json
 data/camera_calibration.json
 data/camera_extrinsic.json

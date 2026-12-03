@@ -47,10 +47,15 @@ def load(root):
         joints = f["meta_info/joint_names"].asstr()[...].tolist()
         gap = int(f["mocap_state"].attrs.get("max_gap_ns", 50_000_000)) if "mocap_state" in f else 50_000_000
         total = float(f.attrs.get("manual_alignment_total_ms", 0))
+        metadata = manifest.get("recording_metadata", {})
+        original_shift = float(metadata["time_sync"]["timestamp_offset_ms"]) if "time_sync" in metadata else -float((metadata.get("handeye") or {}).get("offset_ms") or 0)
+        effective_shift = float(f.attrs.get("mocap_timestamp_offset_ms", original_shift+total))
+        sync_known = "mocap_timestamp_offset_ms" in f.attrs or "time_sync" in metadata or "offset_ms" in (metadata.get("handeye") or {})
         primary = f["meta_info/instruction_sub_camera"].asstr()[()] if "meta_info/instruction_sub_camera" in f else None
     from .delivery_alignment import revision
     return {"cameras": sorted(cams, key=lambda c:c["camera"])}, {"base": base, "arrays": arrays, "joints": joints, "width": width, "height": height, "max_gap_ns": gap,
-        "hdf5_path": str(files[0]), "revision": revision(files[0]), "alignment_total_ms": total, "primary_camera": primary}
+        "hdf5_path": str(files[0]), "revision": revision(files[0]), "alignment_total_ms": total, "primary_camera": primary,
+        "timestamp_offset_ms": effective_shift, "time_sync_known": sync_known}
 
 
 def pose(data, t, camera=None, offset_ms=0):

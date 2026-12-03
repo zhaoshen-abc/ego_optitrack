@@ -10,7 +10,7 @@ from unittest.mock import patch
 from app.delivery import convert_session, configuration
 from app.delivery_alignment import correct, offset_ns
 from app.delivery_replay import load, pose
-from app import config, episodes, tos_upload, util
+from app import config, episodes, tos_upload, util, time_sync
 from app.layout import control_path
 from test_delivery import fixture
 
@@ -39,7 +39,7 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(offset_ns(-500), -500_000_000)
 
     def test_confirmation_invalidates_checkpoint_and_blocks_active_upload(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory):
             root = self.make_delivery(directory)
             _, data = load(root)
             with patch.object(config, "EPISODES_DIR", directory), patch.object(config, "ensure_dirs"), \
@@ -52,10 +52,19 @@ class AlignmentTests(unittest.TestCase):
                 self.assertTrue(checkpoint.exists())
             with patch.object(config, "EPISODES_DIR", directory), patch.object(config, "ensure_dirs"), \
                     patch.object(episodes, "exists", return_value=True):
+                time_sync.record(123, {"episode":"another"})
                 result = episodes.confirm_alignment("out", "episode_0000", 15, data["revision"])
                 self.assertEqual(result["total_ms"], 15)
+                self.assertEqual(result["time_sync"]["timestamp_offset_ms"], 15)
+                self.assertEqual(time_sync.current()["timestamp_offset_ms"], 15)
                 self.assertEqual(json.loads(checkpoint.read_text())["state"], "needs_upload")
                 self.assertEqual(json.loads((root/"source_manifest.json").read_text())["manual_alignment"]["delta_ms"], 15)
+                unchanged = Path(data["hdf5_path"]).read_bytes()
+                time_sync.record(77, {"episode":"another"})
+                recorded = episodes.confirm_alignment("out", "episode_0000", 0, result["revision"])
+                self.assertEqual(recorded["time_sync"]["timestamp_offset_ms"], 15)
+                self.assertEqual(recorded["report"]["modified_datasets"], [])
+                self.assertEqual(Path(data["hdf5_path"]).read_bytes(), unchanged)
 
     def test_preview_matches_saved_states_and_all_camera_poses(self):
         with tempfile.TemporaryDirectory() as directory:

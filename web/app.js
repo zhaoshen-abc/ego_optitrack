@@ -117,6 +117,16 @@ function sendWS(command, extra) {
 
 /* ------------------------------------------------------------------ 状态 */
 function renderStatus(st) {
+  if (st && st.time_sync && st.time_sync.timestamp_offset_ms !== undefined) {
+    S.timeSync = st.time_sync;
+    if (OV.params) OV.params.time_sync = st.time_sync;
+    const capInfo = $("#cap-overlay-info");
+    if (capInfo && OV.capOn && OV.params && OV.params.handeye) {
+      capInfo.textContent = (OV.params.handeye.name || OV.params.handeye.id) + " · 时间戳补偿 " + fmtMs(st.time_sync.timestamp_offset_ms);
+    }
+    const info = $("#he-time-sync");
+    if (info) info.textContent = "独立时间戳补偿：" + fmtMs(st.time_sync.timestamp_offset_ms) + "（通过数据回放写入并记录更新）";
+  }
   if (!st) return;
   S.status = st;
   const ok = st.ready && st.camera_ok;
@@ -136,7 +146,7 @@ function renderMetrics(m) {
   if (m.tracking) S.tracking = m.tracking;
   const rec = m.recorder || { state: "idle", elapsed: 0 };
   S.rec = { state: rec.state, elapsed: rec.elapsed || 0, at: performance.now(),
-    episodeId: rec.episode_id || "", jobName: rec.job_name || "" };
+    episodeId: rec.episode_id || "", jobName: rec.job_name || "", timeSync: rec.time_sync || null };
 
   const badge = $("#rec-badge");
   badge.className = "badge " + (rec.state === "recording" ? "rec" : "idle");
@@ -284,7 +294,7 @@ async function refreshOverlay(sid, heId, episode) {
   }
   const he = OV.params && OV.params.handeye;
   const info = $("#cap-overlay-info");
-  if (info && OV.capOn) info.textContent = he ? (he.name || he.id) + " · 时偏 " + fmtMs(he.offset_ms) : "未选用标定";
+  if (info && OV.capOn) info.textContent = he ? (he.name || he.id) + " · 时间戳补偿 " + fmtMs(OV.params.time_sync ? OV.params.time_sync.timestamp_offset_ms : -he.offset_ms) : "未选用标定";
   const rinfo = $("#rp-overlay-info");
   if (rinfo && OV.repOn) rinfo.textContent = he ? (he.name || he.id) : "未选用标定";
   return OV.params;
@@ -489,7 +499,8 @@ function drawLiveOverlay(camIndex, host, t) {
   if (!c || !c.octx) return;
   const P = OV.params;
   if (!P || !P.handeye) { c.octx.clearRect(0, 0, 480, 300); return; }
-  const off = (Number(P.handeye.offset_ms) || 0) / 1000;
+  const sync = (S.rec && S.rec.state === "recording" && S.rec.timeSync) || P.time_sync;
+  const off = sync ? -(Number(sync.timestamp_offset_ms) || 0) / 1000 : (Number(P.handeye.offset_ms) || 0) / 1000;
   /* 实时链路统一用主机接收时间（host）检索，避免相机与动捕各自的时间基准不同 */
   const base = Number(host);
   const pose = nearestPose(OV.buf, (isFinite(base) ? base : Number(t) || 0) + off);
@@ -514,7 +525,7 @@ async function toggleCapOverlay(on) {
     toast("未选用头眼标定，无法显示投影", true);
     return;
   }
-  if (info) info.textContent = (p.handeye.name || p.handeye.id) + " · 时偏 " + fmtMs(p.handeye.offset_ms);
+  if (info) info.textContent = (p.handeye.name || p.handeye.id) + " · 时间戳补偿 " + fmtMs(p.time_sync ? p.time_sync.timestamp_offset_ms : -p.handeye.offset_ms);
 }
 
 /* ---- 设置页：头眼标定列表与导入 ---- */
@@ -542,7 +553,7 @@ function renderHandeye() {
     return '<div class="he-item' + (it.active ? " active" : "") + '">' +
       '<div class="he-main"><b>' + esc(it.name || it.id) + "</b>" +
       (it.active ? ' <span class="tag valid">当前</span>' : "") +
-      '<div class="he-meta">' + esc(it.id) + " · 时偏 " + fmtMs(it.offset_ms) +
+      '<div class="he-meta">' + esc(it.id) +
       " · SHA256 " + esc(sha) + "</div>" +
       '<div class="he-meta">创建 ' + esc(it.created_at || "—") + "</div></div>" +
       '<div class="he-ops"><button class="btn small' + (it.active ? "" : " primary") +
@@ -991,15 +1002,14 @@ function renderTaskBrief(elapsed) {
     box.innerHTML = '<span class="empty">未选择采集任务</span>';
     return;
   }
-  const p = t.progress || { duration: 0, target: 0, sessions: 0 };
+  const p = t.progress || { episodes: 0, target: 0 };
   const target = Number(t.duration_per_session) || 0;
   const now = Number(elapsed) || 0;
   box.innerHTML =
     "<b>" + esc(t.name) + "</b>" +
     (target ? ' <span class="brief-sub">本次 ' + fmtT(now) + " / " + fmtT(target) + "</span>" : "") +
     (t.description ? '<div class="brief-sub">动作：' + esc(t.description) + "</div>" : "") +
-    (p.target ? '<div class="brief-sub">目标 ' + Math.round(p.target / 60) +
-      " 分钟 · 已完成 " + fmtT(p.duration) + "</div>" : "");
+    '<div class="brief-sub">本地有效数据 ' + p.episodes + '/' + p.target + ' 条</div>';
 }
 
 function bindUI() {
@@ -1141,8 +1151,8 @@ function renderTasks() {
     return;
   }
   box.innerHTML = S.tasks.map((t) => {
-    const p = t.progress || { duration: 0, target: 0, sessions: 0 };
-    const pct = p.target > 0 ? Math.min(100, (p.duration / p.target) * 100) : 0;
+    const p = t.progress || { episodes: 0, target: 0 };
+    const pct = p.target > 0 ? Math.min(100, (p.episodes / p.target) * 100) : 0;
     const ops = [];
     if (t.status === "pending") {
       ops.push('<button class="btn small primary" onclick="taskStatus(\'' + t.id + "','approved')\">通过</button>");
@@ -1157,9 +1167,8 @@ function renderTasks() {
       '<span class="chip ' + esc(t.status) + '">' + (TASK_STATUS[t.status] || t.status) + "</span></h3>" +
       '<div class="meta">' + esc(t.id) +
       (t.scene ? " · 场景 " + esc(t.scene) : "") +
-      " · 单次 " + (t.duration_per_session || 0) + "s · 目标 " +
-      (t.target_duration ? ((t.target_duration / 60).toFixed(0) + " 分钟") : "—") +
-      " · 已完成 " + p.sessions + " 条 / " + fmtT(p.duration) +
+      " · 单次 " + (t.duration_per_session || 0) + "s · 本地有效数据 " +
+      p.episodes + "/" + p.target + " 条" +
       (t.creator ? " · 创建 " + esc(t.creator) : "") +
       (t.approver ? " · 审批 " + esc(t.approver) : "") + "</div>" +
       (t.description ? '<div class="meta">动作：' + esc(t.description) + "</div>" : "") +
@@ -1212,8 +1221,8 @@ function openTaskForm(taskId) {
     esc(v("occlusion", "")) + '"></label>' +
     '<label>单次采集时长（秒）<input id="t-duration" type="number" min="1" value="' +
     esc(v("duration_per_session", 60)) + '"></label>' +
-    '<label>目标总时长（分钟）<input id="t-target" type="number" min="1" value="' +
-    esc(Math.round((Number(v("target_duration", 60)) || 0) / 60)) + '"></label>' +
+    '<label>目标数据量（条）<input id="t-target" type="number" min="1" step="1" value="' +
+    esc(v("target_count", 100)) + '"></label>' +
     (t ? "" : '<label>创建人<input id="t-creator"></label>') +
     '<label class="full">注意事项<textarea id="t-notes" rows="2">' + esc(v("notes", "")) +
     "</textarea></label>" +
@@ -1233,11 +1242,12 @@ async function saveTask(editId) {
     hand_requirement: $("#t-hand").value,
     occlusion: $("#t-occl").value.trim(),
     duration_per_session: Number($("#t-duration").value) || 0,
-    target_duration: (Number($("#t-target").value) || 0) * 60,
+    target_count: Number($("#t-target").value),
     notes: $("#t-notes").value.trim(),
   };
   if ($("#t-creator")) payload.creator = $("#t-creator").value.trim();
   if (!payload.name) { toast("请填写任务名称", true); return; }
+  if (!Number.isInteger(payload.target_count) || payload.target_count < 1) { toast("目标数据量必须为正整数", true); return; }
   try {
     if (editId) {
       await API("/api/tasks/" + editId, { method: "POST", body: JSON.stringify(payload) });
@@ -1412,6 +1422,7 @@ async function deleteSession(job, eid) {
     await API("/api/episodes/" + job + "/" + eid + "/delete", { method: "POST", body: "{}" });
     toast("已删除 " + job + "/" + eid);
     loadEpisodes();
+    loadTasks();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1506,7 +1517,7 @@ async function openSession(job, eid) {
     '<button class="btn small" id="rp-offset-minus">−15 ms</button>' +
     '<input id="rp-offset" aria-label="动捕时间戳补偿毫秒" type="range" min="-500" max="500" step="1" value="0">' +
     '<button class="btn small" id="rp-offset-plus">+15 ms</button>' +
-    '<output id="rp-offset-value">0 ms</output><button class="btn small primary" id="rp-offset-confirm">确认写入 H5</button>' +
+    '<output id="rp-offset-value">0 ms</output><button class="btn small primary" id="rp-offset-confirm">写入并记录</button>' +
     '<span class="tip" id="rp-offset-saved"></span></div>' +
     '<div class="tip">正值将动捕时间戳后移：图像 t 查询动捕 t−offset。调整仅预览，确认后保存；无支持的边界标为无效。</div>' +
     '<div class="tip" id="rp-tip">拖动进度条或点击播放开始回放</div>' +
@@ -1589,7 +1600,7 @@ function initReplay(job, eid, timeline, meta) {
   for (const id of ["#rp-offset", "#rp-offset-minus", "#rp-offset-plus", "#rp-offset-confirm"]) {
     $(id).disabled = !alignmentSupported;
   }
-  $("#rp-offset-saved").textContent = alignmentSupported ? "已保存累计 " + rp.alignmentTotalMs.toFixed(3) + " ms" : "交付 H5 完成后可调节";
+  $("#rp-offset-saved").textContent = alignmentSupported ? "本段时间戳补偿 " + fmtMs(timeline.timestamp_offset_ms || 0) : "交付 H5 完成后可调节";
   $("#rp-offset").addEventListener("input", e => setReplayOffset(Number(e.target.value)));
   $("#rp-offset").addEventListener("change", () => seekNow(true));
   $("#rp-offset-minus").addEventListener("click", () => setReplayOffset(rp.offsetMs - 15));
@@ -1835,8 +1846,10 @@ function setReplayOffset(value) {
 
 async function confirmReplayOffset() {
   const rp = S.replay;
-  if (!rp || rp.alignmentSaving || !rp.offsetMs) return;
-  if (!confirm("将动捕时间戳补偿 " + rp.offsetMs + " ms 写入 H5？原 H5 会备份，四路相机世界姿态同步重建。已上传数据需重新上传。")) return;
+  if (!rp || rp.alignmentSaving) return;
+  const message = rp.offsetMs ? "将动捕时间戳补偿 " + rp.offsetMs + " ms 写入 H5，并记录为后续采集的独立时间同步状态？原 H5 会备份，已上传数据需重新上传。" :
+    "将此 H5 已有的时间补偿记录为后续采集的默认状态？不会重写 H5。";
+  if (!confirm(message)) return;
   const wasPlaying = rp.playing;
   rp.playing = false;
   rp.alignmentSaving = true;
@@ -1851,11 +1864,15 @@ async function confirmReplayOffset() {
     if (S.replay !== rp) return;
     rp.alignmentRevision = result.revision;
     rp.alignmentTotalMs = result.total_ms;
+    if (result.time_sync) {
+      S.timeSync = result.time_sync;
+      if (OV.params) OV.params.time_sync = result.time_sync;
+    }
     rp.offsetMs = 0;
     $("#rp-offset").value = "0";
     $("#rp-offset-value").textContent = "0 ms";
-    $("#rp-offset-saved").textContent = "已保存累计 " + result.total_ms.toFixed(3) + " ms";
-    toast("H5 时间补偿已保存，原文件已备份；需要手动重新上传");
+    $("#rp-offset-saved").textContent = result.time_sync ? "已记录：今后采集补偿 " + fmtMs(result.time_sync.timestamp_offset_ms) : "已保存累计 " + result.total_ms.toFixed(3) + " ms";
+    toast("H5 已写入，时间同步状态已记录并用于后续采集；需要手动重新上传");
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
   finally {

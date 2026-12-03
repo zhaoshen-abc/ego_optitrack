@@ -9,7 +9,16 @@ This is manual synchronization, not a new spatial or physical calibration.
 
 Preview is temporary and per browser request. Confirmation edits only the local
 published delivery, never the collector's calibration profile. Each successful
-confirmation resets the slider to zero and displays the saved cumulative offset.
+confirmation resets the slider to zero and displays the recorded absolute offset.
+The button is now "write and record": it also updates independent persistent
+time-sync state in `data/time_sync.json` using the corrected HDF5's absolute
+`mocap_timestamp_offset_ms`, not current global state plus the slider delta.
+A zero slider records the existing HDF5's offset without rewriting its payload.
+Unknown legacy baseline offsets cannot be recorded as a future acquisition default.
+Recordings snapshot this state at start; export applies that snapshot once instead
+of adding the historical handeye query offset. Subsequent spatial profile selection
+does not modify this state. The first migration preserves the previous effect:
+a +45.200 ms mocap query offset is a -45.200 ms mocap timestamp shift.
 The HDF5 revision must match the opened replay; stale/repeated confirmations are
 rejected. Active uploads prevent saving. Pending uploads are cancelled and any
 existing checkpoint is marked `needs_upload`, retaining its original cloud path.

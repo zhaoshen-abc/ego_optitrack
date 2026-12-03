@@ -180,6 +180,7 @@ def correct(root, delta_ms, expected_revision, backup_dir):
                 put(f, "provenance/camera_extrinsics_valid/"+name, v & o)
                 counts[name] = {"valid": int((v & o).sum()), "invalid_rows": np.flatnonzero(~(v & o)).tolist()}
             report = {"delta_ms": delta/1e6, "total_ms": data.get("alignment_total_ms", 0)+delta/1e6,
+                "timestamp_offset_ms": data["timestamp_offset_ms"]+delta/1e6,
                 "source_sha256": source_hash,
                 "formula": "mocap_timestamp_new = old + delta; query(t) = old(t - delta)",
                 "camera_timestamps": "unchanged", "legacy_promoted": not high, "camera_support": counts,
@@ -187,6 +188,7 @@ def correct(root, delta_ms, expected_revision, backup_dir):
             history = json.loads(f.attrs.get("manual_alignment_history", "[]"))
             f.attrs["manual_alignment_history"] = json.dumps(history+[report])
             f.attrs["manual_alignment_total_ms"] = report["total_ms"]
+            f.attrs["mocap_timestamp_offset_ms"] = report["timestamp_offset_ms"]
         validation = validate_episode(root, hdf5_path=staged)
         if validation["errors"]:
             raise ValueError("Corrected HDF5 failed validation: " + "; ".join(validation["errors"]))

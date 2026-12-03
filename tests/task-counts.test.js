@@ -1,0 +1,20 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync("web/app.js", "utf8");
+const box = {};
+const ctx = {S:{tasks:[{id:"TASK-1",name:"task",status:"pending",progress:{episodes:3,target:10}}]},
+  $:()=>box, esc:String, TASK_STATUS:{pending:"pending"}};
+vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("function renderTasks("), source.indexOf("async function taskStatus(")), ctx);
+ctx.renderTasks();
+assert.match(box.innerHTML, /3\/10 条/);
+assert.match(box.innerHTML, /width:30\.0%/);
+ctx.S.tasks[0].progress.episodes = 2;
+ctx.renderTasks();
+assert.match(box.innerHTML, /2\/10 条/);
+assert.match(box.innerHTML, /width:20\.0%/);
+assert.match(source, /目标数据量（条）/);
+assert.doesNotMatch(source, /目标总时长（分钟）/);
+assert.match(source, /写入并记录/);
+console.log("Task count display, progress and target form checks passed");

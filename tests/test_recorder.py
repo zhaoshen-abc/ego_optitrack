@@ -51,6 +51,7 @@ class RecorderTests(unittest.TestCase):
             r = recorder.Recorder()
             settings = copy.deepcopy(config.DEFAULT_SETTINGS)
             with patch.object(config, "EPISODES_DIR", directory), \
+                    patch.object(config, "DATA_DIR", directory), \
                     patch.object(config, "ensure_dirs"), \
                     patch.object(config, "load_settings", return_value=settings), \
                     patch("app.state.get_state", return_value={"rigids": [
