@@ -8,6 +8,22 @@ from app import config, handeye
 
 
 class HandeyeTests(unittest.TestCase):
+    def test_explicit_candidate_id_import_never_activates_or_overwrites(self):
+        raw = {"id": "he_triangle_image_20261203", "T_head_cam0": handeye._IDENT,
+               "offset_ms": 26.00895353419544, "activated": False}
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", directory), \
+                patch.object(config, "save_settings") as save, patch.object(handeye, "active_id") as active:
+            text = json.dumps(raw)
+            record = handeye.import_item("candidate", text, item_id=raw["id"])
+            self.assertEqual(record["id"], raw["id"])
+            self.assertFalse(record["activated"])
+            self.assertEqual(handeye.import_item("candidate", text, item_id=raw["id"]), record)
+            raw["offset_ms"] += 1
+            with self.assertRaisesRegex(ValueError, "refusing overwrite"):
+                handeye.import_item("candidate", json.dumps(raw), item_id=raw["id"])
+            self.assertEqual(handeye.get(raw["id"]), record)
+            save.assert_not_called(); active.assert_not_called()
+
     def test_full_precision_and_metadata(self):
         raw = json.loads(handeye._DEFAULT_PATH.read_text())
         parsed = handeye._parse(json.dumps(raw))

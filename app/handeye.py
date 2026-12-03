@@ -257,9 +257,11 @@ def active():
     return _read(active_id())
 
 
-def import_item(name, text, note=""):
+def import_item(name, text, note="", item_id=None):
     parsed = _parse(text)
-    item_id = _new_id()
+    if item_id is not None and not _valid_id(item_id):
+        raise ValueError("Invalid calibration ID")
+    item_id = item_id or _new_id()
     offset_ms = float(parsed["offset_ms"])
     record = dict(parsed)
     record.update({
@@ -273,6 +275,13 @@ def import_item(name, text, note=""):
         "created_at": util.now_iso(),
     })
     record["source_sha256"] = parsed.get("source_sha256") or _digest(record)
+    existing = _read(item_id)
+    if os.path.exists(_path(item_id)) and not existing:
+        raise ValueError("Existing calibration file is unreadable; refusing overwrite")
+    if existing:
+        if _digest(existing) != _digest(record):
+            raise ValueError("Calibration ID conflicts with existing profile; refusing overwrite")
+        return existing
     util.write_json(_path(item_id), record)
     util.log("导入头眼标定", item_id, record["name"], "offset %.3f ms" % offset_ms)
     return record

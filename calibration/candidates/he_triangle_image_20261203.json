@@ -1,0 +1,146 @@
+{
+  "T_head_cam0": [
+    [
+      0.5293976938782399,
+      -0.4427444365293376,
+      0.7236818677006636,
+      0.012359368687592033
+    ],
+    [
+      0.025849326257953525,
+      -0.8442083546973055,
+      -0.535391507395549,
+      -0.029120732073337343
+    ],
+    [
+      0.8479798901202853,
+      0.3021417180423578,
+      -0.435477310740756,
+      -0.001738277745721831
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "T_cam0_head": [
+    [
+      0.5293976938782399,
+      0.025849326257953543,
+      0.8479798901202855,
+      -0.004316245404952263
+    ],
+    [
+      -0.4427444365293376,
+      -0.8442083546973057,
+      0.3021417180423579,
+      -0.018586717361239714
+    ],
+    [
+      0.7236818677006637,
+      -0.535391507395549,
+      -0.43547731074075613,
+      -0.025292224174671137
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "query_delta_ms": -19.19121046580456,
+  "schema": "ego-handeye-v1",
+  "id": "he_triangle_image_20261203",
+  "name": "Triangle image reprojection joint head-eye / clock refinement",
+  "units": "translation meters; rotation right-handed; T_head_cam0 maps cam0 optical coordinates to head rigid coordinates",
+  "head_rigid_id": 0,
+  "physical_accuracy_certified": false,
+  "validation_status": "image_reprojection_heldout_improved",
+  "offset_ms": 26.00895353419544,
+  "offset_rule": "t_mocap_query = t_camera + offset_ms / 1000 (with existing affine clock mapping)",
+  "old_offset_ms": 45.200164,
+  "parameters": [
+    2.281826728186136,
+    -0.33864513216114805,
+    1.2766654982914787,
+    0.012359368687592033,
+    -0.029120732073337343,
+    -0.001738277745721831,
+    -19.19121046580456
+  ],
+  "train_before": {
+    "count": 1860,
+    "rmse_px": 8.366679442916041,
+    "median_px": 7.451407197917639,
+    "p95_px": 13.557552931778732
+  },
+  "train_after": {
+    "count": 1860,
+    "rmse_px": 2.3552429692490207,
+    "median_px": 1.507477975778757,
+    "p95_px": 4.401871710633082
+  },
+  "heldout_before": {
+    "count": 510,
+    "rmse_px": 7.35023306836517,
+    "median_px": 6.193823845622639,
+    "p95_px": 12.504266732418843
+  },
+  "heldout_after": {
+    "count": 510,
+    "rmse_px": 2.8923467263910414,
+    "median_px": 1.730471481173771,
+    "p95_px": 5.421513241455984
+  },
+  "activated": false,
+  "detection_method": "Full-resolution local bright compact contour / ellipse center; all three unique balls required",
+  "holdout_rule": "Every fifth 60-frame time block excluded from fit",
+  "per_record": [
+    {
+      "record": "episode_000005_20261203T142030_ego-4b-01",
+      "before": {
+        "count": 1083,
+        "rmse_px": 8.046144675208588,
+        "median_px": 7.097652575877639,
+        "p95_px": 13.40219678547468
+      },
+      "after": {
+        "count": 1083,
+        "rmse_px": 2.300757085985444,
+        "median_px": 1.5050023121661227,
+        "p95_px": 4.453052542079987
+      },
+      "independent_query_delta_ms": -18.05868207866596,
+      "independent_offset_ms": 27.14148192133404,
+      "independent_rotation_difference_deg": 0.3264479897214875,
+      "independent_translation_difference_mm": 6.200585256297344
+    },
+    {
+      "record": "episode_000006_20261203T142331_ego-4b-01",
+      "before": {
+        "count": 1287,
+        "rmse_px": 8.252135211841022,
+        "median_px": 7.269128960141322,
+        "p95_px": 13.519563105227709
+      },
+      "after": {
+        "count": 1287,
+        "rmse_px": 2.622505013010172,
+        "median_px": 1.6263372003870427,
+        "p95_px": 4.866205795393789
+      },
+      "independent_query_delta_ms": -20.96602845808796,
+      "independent_offset_ms": 24.234135541912043,
+      "independent_rotation_difference_deg": 0.1616739038075211,
+      "independent_translation_difference_mm": 2.404300738988608
+    }
+  ],
+  "excluded_boundary_rule": "Camera times within 110ms of either trajectory endpoint excluded before train/test split",
+  "rotation_change_deg": 0.19497711782639696,
+  "translation_change_mm": 4.094716465058888,
+  "remaining_limitations": "Fixed factory intrinsics; no rolling-shutter or clock-drift fit; detected appearance centers are not manually annotated sphere centers. Independent recordings give different offsets and extrinsics.",
+  "mocap_timestamp_offset_ms": -26.00895353419544
+}
