@@ -16,6 +16,8 @@ const ctx = {
   toast() {}, loadEpisodes: () => refreshes++,
 };
 vm.createContext(ctx);
+vm.runInContext(source.slice(source.indexOf("async function priorityUploadSession("),
+  source.indexOf("async function setUploadPaused(")), ctx);
 vm.runInContext(source.slice(source.indexOf("async function setUploadPaused("),
   source.indexOf("async function exportSession(")), ctx);
 (async () => {
@@ -31,7 +33,15 @@ vm.runInContext(source.slice(source.indexOf("async function setUploadPaused("),
   await ctx.pauseUploads();
   assert.deepEqual(JSON.parse(calls[0].options.body), {paused: true});
   assert.equal(refreshes, 3);
+  calls = [];
+  await ctx.priorityUploadSession("task", "episode", button);
+  assert.equal(calls[0].path, "/api/episodes/task/episode/upload-priority");
+  assert.equal(calls.length, 1, "Priority must not implicitly start global uploads");
+  assert.equal(button.disabled, false);
+  assert.equal(refreshes, 4);
   ctx.API = async () => { throw new Error("offline"); };
+  await ctx.priorityUploadSession("task", "episode", button);
+  assert.equal(button.disabled, false);
   await ctx.uploadAll();
   assert.equal(button.disabled, false);
   console.log("Upload-all, start, pause and button styling checks passed");

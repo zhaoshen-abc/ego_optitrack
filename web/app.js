@@ -1319,6 +1319,9 @@ function renderSessions() {
     let u = ["—", ""];
     if (s.upload_state) {
       u = utag[s.upload_state] || [s.upload_state, ""];
+      if (s.upload_priority && (s.upload_state === "queued" || s.upload_state === "paused")) {
+        u = ["优先排队", "warn"];
+      }
       if (s.upload_state === "running" && s.upload_total) {
         u = [u[0] + " " + s.upload_done + "/" + s.upload_total, u[1]];
       }
@@ -1338,6 +1341,8 @@ function renderSessions() {
       '<td><button class="btn small" onclick="openSession(\'' + job + "','" + eid + "')\">查看</button> " +
       ((s.processing_state === "finished" || s.processing_state === "completed" || s.processing_state === "quality_only") && s.upload_state !== "completed" && s.upload_state !== "running" && s.upload_state !== "queued"
         ? '<button class="btn small primary" onclick="uploadSession(\'' + job + "','" + eid + "')\">加入上传队列</button> " : "") +
+      ((s.processing_state === "finished" || s.processing_state === "completed" || s.processing_state === "quality_only") && s.upload_state !== "completed" && s.upload_state !== "running"
+        ? '<button class="btn small" onclick="priorityUploadSession(\'' + job + "','" + eid + "',this)\">优先上传</button> " : "") +
       '<button class="btn small danger" onclick="deleteSession(\'' + job + "','" + eid + "')\">删除</button></td></tr>";
   }).join("");
   // 有后处理或上传在进行时，每 2 秒自动刷新
@@ -1363,6 +1368,16 @@ async function uploadSession(job, eid) {
     toast("已加入上传队列：" + job + " / " + eid);
     loadEpisodes();
   } catch (e) { toast(e.message, true); }
+}
+
+async function priorityUploadSession(job, eid, button) {
+  if (button) button.disabled = true;
+  try {
+    const result = await API("/api/episodes/" + job + "/" + eid + "/upload-priority", {method:"POST", body:"{}"});
+    toast(result.state === "disabled" ? "未启用 TOS 上传" : result.state === "running" ? "该数据已在上传中" : result.state === "completed" ? "该数据已上传完成" : "已优先加入队列；上传暂停时需点击“开始上传”");
+    await loadEpisodes();
+  } catch (e) { toast(e.message, true); }
+  finally { if (button) button.disabled = false; }
 }
 
 async function setUploadPaused(paused) {

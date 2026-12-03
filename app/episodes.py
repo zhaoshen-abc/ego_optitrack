@@ -108,6 +108,7 @@ def summary(job, eid, root, meta):
         proc = util.read_json(proc_path, {}) or {}
     # TOS 上传状态从交付目录的 tos_upload.json 读
     upload_state = upload_done = upload_total = upload_error = None
+    upload_priority = False
     if proc and proc.get("output"):
         up = util.read_json(str(control_path(proc["output"], "tos_upload.json")), {}) or {}
         if up:
@@ -115,6 +116,7 @@ def summary(job, eid, root, meta):
             upload_done = up.get("files_done")
             upload_total = up.get("files_total")
             upload_error = up.get("error")
+            upload_priority = bool(up.get("priority"))
     return {
         "job_name": job,
         "task_slug": job,
@@ -140,6 +142,7 @@ def summary(job, eid, root, meta):
         "upload_done": upload_done,
         "upload_total": upload_total,
         "upload_error": upload_error,
+        "upload_priority": upload_priority,
     }
 
 
@@ -488,14 +491,14 @@ def _find_output(job, eid):
     return proc.get("output")
 
 
-def trigger_upload(job, eid):
+def trigger_upload(job, eid, priority=False):
     """手动触发单个 episode 的 TOS 上传。"""
     output = _find_output(job, eid)
     if not output:
         raise RuntimeError("该 Episode 尚未完成后处理，没有可上传的交付包")
     from . import tos_upload
     try:
-        result = tos_upload.enqueue(output)
+        result = tos_upload.enqueue(output, priority=True) if priority else tos_upload.enqueue(output)
         util.log("手动触发上传", job, eid, "->", output)
         return {"state": result.get("state"), "output": output}
     except Exception as exc:

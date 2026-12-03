@@ -108,7 +108,26 @@ def digest(file, respect_pause=True):
     return result.hexdigest()
 
 
-def enqueue(output):
+def _promote_pending(output, saved):
+    """Re-submit only waiting workers; the active transfer is never interrupted."""
+    pending = []
+    for path, future in list(_FUTURES.items()):
+        if path in _ACTIVE or future.done():
+            continue
+        event = _CANCEL_EVENTS.get(path)
+        if event is not None:
+            event.set()
+        future.cancel()
+        if path != output and Path(path).is_dir():
+            pending.append((path, status(path)))
+    pending.sort(key=lambda item: item[1].get("priority", 0), reverse=True)
+    for path, job in [(output, saved)] + pending:
+        cancelled = threading.Event()
+        _CANCEL_EVENTS[path] = cancelled
+        _FUTURES[path] = _POOL.submit(_run, path, job, cancelled)
+
+
+def enqueue(output, priority=False):
     if not config.TOS_ENABLED:
         return {"state": "disabled"}
     output = str(Path(output).resolve())
@@ -116,9 +135,11 @@ def enqueue(output):
         raise ValueError("Only fully published delivery directories can be uploaded")
     with _LOCK:
         future = _FUTURES.get(output)
-        if future is not None and not future.done():
+        if output in _ACTIVE or (future is not None and not future.done() and not priority):
             return status(output)
         saved = status(output)
+        if priority and saved.get("state") == "completed":
+            return saved
         if not saved:
             directory = Path(output)
             identity = util.read_json(str(control_path(directory, "metadata.json")), {}) or {}
@@ -129,10 +150,15 @@ def enqueue(output):
                                                       directory.parent.name, directory.name))),
                      "uploaded": [], "queued_at": util.now_iso()}
         saved.update(state="queued", error=None, current_file=None)
+        if priority:
+            saved["priority"] = time.time_ns()
         util.write_json(str(control_path(output, _STATE)), saved)
-        cancelled = threading.Event()
-        _CANCEL_EVENTS[output] = cancelled
-        _FUTURES[output] = _POOL.submit(_run, output, saved, cancelled)
+        if priority:
+            _promote_pending(output, saved)
+        else:
+            cancelled = threading.Event()
+            _CANCEL_EVENTS[output] = cancelled
+            _FUTURES[output] = _POOL.submit(_run, output, saved, cancelled)
         return dict(saved)
 
 
@@ -251,7 +277,8 @@ def recover(queued_only=False):
     if not config.TOS_ENABLED or control_status()["paused"]:
         return 0
     count = 0
-    outputs = list(Path(config.EPISODES_DIR).glob("*/*"))
+    outputs = sorted(Path(config.EPISODES_DIR).glob("*/*"),
+                     key=lambda output: status(output).get("priority", 0), reverse=True)
     for output in outputs:
         if not output.is_dir() or ".staging-" in output.name:
             continue

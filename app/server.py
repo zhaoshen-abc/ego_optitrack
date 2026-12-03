@@ -486,6 +486,8 @@ class App(object):
                     return episodes.delivery_status(job, eid)
             if len(parts) == 5 and parts[4] == "upload" and method == "POST":
                 return episodes.trigger_upload(job, eid)
+            if len(parts) == 5 and parts[4] == "upload-priority" and method == "POST":
+                return episodes.trigger_upload(job, eid, priority=True)
             if len(parts) == 5 and parts[4] == "delete" and method == "POST":
                 return episodes.delete_episode(job, eid)
             if len(parts) == 5 and parts[4] == "open-folder" and method == "POST":

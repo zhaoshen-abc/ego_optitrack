@@ -10,6 +10,14 @@ from app.server import App, make_handler
 
 
 class UploadAPITests(unittest.TestCase):
+    def test_priority_route_preserves_global_pause(self):
+        app = App.__new__(App)
+        with patch.object(tos_upload, "_PAUSED", True), \
+                patch.object(episodes, "trigger_upload", return_value={"state": "queued"}) as upload:
+            self.assertEqual(app.api("POST", "/api/episodes/task/episode/upload-priority", {}, {}), {"state": "queued"})
+            upload.assert_called_once_with("task", "episode", priority=True)
+            self.assertTrue(tos_upload.control_status()["paused"])
+
     def test_http_start_pause_and_status(self):
         app = App.__new__(App)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))

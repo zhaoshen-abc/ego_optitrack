@@ -11,6 +11,64 @@ from app.layout import state_root
 
 
 class UploadTests(unittest.TestCase):
+    def test_priority_reorders_paused_worker_and_does_not_start_uploads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = [self.output(Path(directory)/name) for name in ("first", "second", "third")]
+            order = []
+            self.client.upload_file.side_effect = lambda **kw: order.append(Path(kw["file_path"]).relative_to(directory).parts[0])
+            tos_upload.set_paused(True)
+            try:
+                for output in outputs:
+                    tos_upload.enqueue(output)
+                tos_upload.enqueue(outputs[1], priority=True)
+                result = tos_upload.enqueue(outputs[2], priority=True)
+                self.assertGreater(result["priority"], tos_upload.status(outputs[1])["priority"])
+                self.assertTrue(tos_upload.control_status()["paused"])
+                self.client.upload_file.assert_not_called()
+            finally:
+                tos_upload.set_paused(False)
+                for output in outputs:
+                    self.assertEqual(tos_upload.wait(output, 5)["state"], "completed")
+            self.assertEqual(order, ["third", "third", "second", "second", "first", "first"])
+            calls = self.client.upload_file.call_count
+            self.assertEqual(tos_upload.enqueue(outputs[2], priority=True)["state"], "completed")
+            self.assertEqual(self.client.upload_file.call_count, calls)
+
+    def test_priority_does_not_interrupt_active_upload(self):
+        ready, release = threading.Event(), threading.Event()
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = [self.output(Path(directory)/name) for name in ("first", "second", "third")]
+            order = []
+            def upload(**kw):
+                name = Path(kw["file_path"]).relative_to(directory).parts[0]
+                order.append(name)
+                if name == "first":
+                    ready.set()
+                    release.wait(5)
+            self.client.upload_file.side_effect = upload
+            try:
+                tos_upload.enqueue(outputs[0])
+                self.assertTrue(ready.wait(5))
+                active_event = tos_upload._CANCEL_EVENTS[str(outputs[0].resolve())]
+                tos_upload.enqueue(outputs[1])
+                tos_upload.enqueue(outputs[2], priority=True)
+                self.assertFalse(active_event.is_set())
+                self.assertEqual(tos_upload.enqueue(outputs[0], priority=True)["state"], "running")
+            finally:
+                release.set()
+                for output in outputs:
+                    tos_upload.wait(output, 5)
+            self.assertEqual(order, ["first", "first", "third", "third", "second", "second"])
+
+    def test_recovery_preserves_saved_priority_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            roots = [Path(directory)/"task"/name for name in ("first", "second", "third")]
+            for root, priority in zip(roots, (0, 20, 30)):
+                util.write_json(str(root/"tos_upload.json"), {"state": "queued", "priority": priority})
+            with patch.object(config, "EPISODES_DIR", directory), patch.object(tos_upload, "enqueue") as enqueue:
+                self.assertEqual(tos_upload.recover(queued_only=True), 3)
+                self.assertEqual([call.args[0] for call in enqueue.call_args_list], [roots[2], roots[1], roots[0]])
+
     def test_delete_cancels_queued_upload_and_does_not_resurrect_directory(self):
         ready, release = threading.Event(), threading.Event()
         def upload(**kwargs):
