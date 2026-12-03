@@ -221,7 +221,7 @@ def active_id():
             if settings.get("handeye_default_applied") != item_id:
                 record["source_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 record["activated"] = True
-                record["activation"] = {"authorization": "Explicit user authorization 2026-12-02",
+                record["activation"] = {"authorization": record.get("default_activation_authorization", "Explicit user authorization 2026-12-02"),
                                         "previous_active": settings.get("handeye_active"),
                                         "previous_head_rigid": settings.get("head_rigid"),
                                         "applied_at": util.now_iso()}

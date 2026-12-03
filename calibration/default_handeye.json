@@ -1,302 +1,147 @@
 {
-  "schema": "ego-handeye-v1",
-  "id": "he_ego641_vio_20261202",
-  "name": "Episode 2 four-camera vio head-eye candidate",
   "T_head_cam0": [
     [
-      0.5310226736073994,
-      -0.4403962464059429,
-      0.7239240749321753,
-      0.00948808159302406
+      0.5293976938782399,
+      -0.4427444365293376,
+      0.7236818677006636,
+      0.012359368687592033
     ],
     [
-      0.025392742361676907,
-      -0.8456770271366335,
-      -0.5330905874320981,
-      -0.029726919867302422
+      0.025849326257953525,
+      -0.8442083546973055,
+      -0.535391507395549,
+      -0.029120732073337343
     ],
     [
-      0.8469770532607145,
-      0.30146560653729987,
-      -0.4378908075364166,
-      -0.004593965002449984
+      0.8479798901202853,
+      0.3021417180423578,
+      -0.435477310740756,
+      -0.001738277745721831
     ],
     [
-      0.0,
-      0.0,
-      0.0,
-      1.0
+      0,
+      0,
+      0,
+      1
     ]
   ],
   "T_cam0_head": [
     [
-      0.5310226736073993,
-      0.025392742361676875,
-      0.8469770532607142,
-      -0.000392555496978226
+      0.5293976938782399,
+      0.025849326257953543,
+      0.8479798901202855,
+      -0.004316245404952263
     ],
     [
-      -0.44039624640594266,
-      -0.8456770271366332,
-      0.3014656065372997,
-      -0.019575935254273404
+      -0.4427444365293376,
+      -0.8442083546973057,
+      0.3021417180423579,
+      -0.018586717361239714
     ],
     [
-      0.7239240749321751,
-      -0.533090587432098,
-      -0.4378908075364165,
-      -0.02472744690943495
+      0.7236818677006637,
+      -0.535391507395549,
+      -0.43547731074075613,
+      -0.025292224174671137
     ],
     [
-      0.0,
-      0.0,
-      0.0,
-      1.0
+      0,
+      0,
+      0,
+      1
     ]
   ],
-  "offset_ms": 45.200164003447924,
-  "offset_rule": "t_original_mocap_query = t_camera + offset_ms / 1000",
-  "existing_delivery_extra_offset_ms": 15.178164003447922,
-  "existing_delivery_rule": "H_new(t) = interpolate(H_existing, t + extra_offset_ms/1000); preserve camera timeline labels",
-  "prior_export_offset_ms": 30.022,
+  "query_delta_ms": -19.19121046580456,
+  "schema": "ego-handeye-v1",
+  "id": "he_triangle_image_20261203",
+  "name": "Triangle image reprojection joint head-eye / clock refinement",
+  "units": "translation meters; rotation right-handed; T_head_cam0 maps cam0 optical coordinates to head rigid coordinates",
   "head_rigid_id": 0,
-  "transform_rule": "column vectors; cam0 optical coordinates to mocap head-ring rigid 0; translation meters",
-  "created_at": "2026-12-02T12:50:36.193754+08:00",
-  "validation_status": "same_record_consistency_passed",
   "physical_accuracy_certified": false,
+  "validation_status": "image_reprojection_heldout_improved",
+  "offset_ms": 26.00895353419544,
+  "offset_rule": "t_mocap_query = t_camera + offset_ms / 1000 (with existing affine clock mapping)",
+  "old_offset_ms": 45.200164,
+  "parameters": [
+    2.281826728186136,
+    -0.33864513216114805,
+    1.2766654982914787,
+    0.012359368687592033,
+    -0.029120732073337343,
+    -0.001738277745721831,
+    -19.19121046580456
+  ],
+  "train_before": {
+    "count": 1860,
+    "rmse_px": 8.366679442916041,
+    "median_px": 7.451407197917639,
+    "p95_px": 13.557552931778732
+  },
+  "train_after": {
+    "count": 1860,
+    "rmse_px": 2.3552429692490207,
+    "median_px": 1.507477975778757,
+    "p95_px": 4.401871710633082
+  },
+  "heldout_before": {
+    "count": 510,
+    "rmse_px": 7.35023306836517,
+    "median_px": 6.193823845622639,
+    "p95_px": 12.504266732418843
+  },
+  "heldout_after": {
+    "count": 510,
+    "rmse_px": 2.8923467263910414,
+    "median_px": 1.730471481173771,
+    "p95_px": 5.421513241455984
+  },
   "activated": false,
-  "held_out": {
-    "frames": 241,
-    "position_rmse_m": 0.008422761318379452,
-    "position_p95_m": 0.01565901575002031,
-    "position_max_m": 0.01664394077430866,
-    "rotation_rmse_deg": 1.0073851294025467,
-    "rotation_p95_deg": 2.075916232046602,
-    "rotation_max_deg": 4.571746489546028
-  },
-  "cameras": {
-    "0": {
-      "T_head_camera": [
-        [
-          0.5310226736073994,
-          -0.4403962464059429,
-          0.7239240749321753,
-          0.00948808159302406
-        ],
-        [
-          0.025392742361676907,
-          -0.8456770271366335,
-          -0.5330905874320981,
-          -0.029726919867302422
-        ],
-        [
-          0.8469770532607145,
-          0.30146560653729987,
-          -0.4378908075364166,
-          -0.004593965002449984
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "T_camera_head": [
-        [
-          0.5310226736073993,
-          0.025392742361676875,
-          0.8469770532607142,
-          -0.000392555496978226
-        ],
-        [
-          -0.44039624640594266,
-          -0.8456770271366332,
-          0.3014656065372997,
-          -0.019575935254273404
-        ],
-        [
-          0.7239240749321751,
-          -0.533090587432098,
-          -0.4378908075364165,
-          -0.02472744690943495
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ]
+  "detection_method": "Full-resolution local bright compact contour / ellipse center; all three unique balls required",
+  "holdout_rule": "Every fifth 60-frame time block excluded from fit",
+  "per_record": [
+    {
+      "record": "episode_000005_20261203T142030_ego-4b-01",
+      "before": {
+        "count": 1083,
+        "rmse_px": 8.046144675208588,
+        "median_px": 7.097652575877639,
+        "p95_px": 13.40219678547468
+      },
+      "after": {
+        "count": 1083,
+        "rmse_px": 2.300757085985444,
+        "median_px": 1.5050023121661227,
+        "p95_px": 4.453052542079987
+      },
+      "independent_query_delta_ms": -18.05868207866596,
+      "independent_offset_ms": 27.14148192133404,
+      "independent_rotation_difference_deg": 0.3264479897214875,
+      "independent_translation_difference_mm": 6.200585256297344
     },
-    "1": {
-      "T_head_camera": [
-        [
-          0.5297128335697558,
-          -0.43841371569741877,
-          0.7260838297606437,
-          0.06251432330915736
-        ],
-        [
-          0.03220927870918747,
-          -0.8450371390531516,
-          -0.5337366354166617,
-          -0.0266506940868112
-        ],
-        [
-          0.8475652637505472,
-          0.3061137819655424,
-          -0.43350602784069603,
-          0.08022185057047042
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "T_camera_head": [
-        [
-          0.5297128335697555,
-          0.03220927870918747,
-          0.8475652637505466,
-          -0.10024949364247186
-        ],
-        [
-          -0.4384137156974186,
-          -0.8450371390531515,
-          0.3061137819655423,
-          -0.01967070359302355
-        ],
-        [
-          0.7260838297606435,
-          -0.5337366354166617,
-          -0.43350602784069586,
-          -0.024838435289786878
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ]
-    },
-    "2": {
-      "T_head_camera": [
-        [
-          0.9998202546002058,
-          -0.015324799316502389,
-          -0.011162840905800863,
-          -0.02988360235197746
-        ],
-        [
-          -0.018927202130734316,
-          -0.8410727064631502,
-          -0.5405908466319548,
-          -0.030003924094144388
-        ],
-        [
-          -0.001104314575487029,
-          0.5407049592602797,
-          -0.8412115830875475,
-          -0.021826438035744467
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "T_camera_head": [
-        [
-          0.9998202546002061,
-          -0.01892720213073398,
-          -0.001104314575486666,
-          0.02928623732222652
-        ],
-        [
-          -0.015324799316502477,
-          -0.8410727064631501,
-          0.5407049592602793,
-          -0.013891778562360943
-        ],
-        [
-          -0.011162840905801356,
-          -0.5405908466319552,
-          -0.8412115830875475,
-          -0.03491408512029265
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ]
-    },
-    "3": {
-      "T_head_camera": [
-        [
-          -0.436637406179584,
-          -0.46704756307392203,
-          0.7689046425607508,
-          0.06093285104630648
-        ],
-        [
-          0.05584049056806624,
-          -0.8671047281100306,
-          -0.4949860908170528,
-          -0.024578807133612518
-        ],
-        [
-          0.8979028985017719,
-          -0.17319343034867413,
-          0.40469052440868514,
-          0.12309265397401067
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ],
-      "T_camera_head": [
-        [
-          -0.43663740617958413,
-          0.05584049056806637,
-          0.8979028985017712,
-          -0.08254719610763472
-        ],
-        [
-          -0.4670475630739217,
-          -0.8671047281100305,
-          -0.1731934303486739,
-          0.028464978707944972
-        ],
-        [
-          0.7689046425607508,
-          -0.49498609081705297,
-          0.4046905244086847,
-          -0.10883215040158005
-        ],
-        [
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ]
-      ]
+    {
+      "record": "episode_000006_20261203T142331_ego-4b-01",
+      "before": {
+        "count": 1287,
+        "rmse_px": 8.252135211841022,
+        "median_px": 7.269128960141322,
+        "p95_px": 13.519563105227709
+      },
+      "after": {
+        "count": 1287,
+        "rmse_px": 2.622505013010172,
+        "median_px": 1.6263372003870427,
+        "p95_px": 4.866205795393789
+      },
+      "independent_query_delta_ms": -20.96602845808796,
+      "independent_offset_ms": 24.234135541912043,
+      "independent_rotation_difference_deg": 0.1616739038075211,
+      "independent_translation_difference_mm": 2.404300738988608
     }
-  },
-  "limits": [
-    "Processed head poses lack raw tracking validity and original 120Hz timing.",
-    "Joint visual time fit can absorb VIO errors; compare with independent gyro timing.",
-    "Same-sequence holdout is not independent physical accuracy validation.",
-    "Independent gyro timing failed temporal stability gate.",
-    "Both candidates are retained; tighter IMU coupling did not improve held-out accuracy in this recording."
-  ]
+  ],
+  "excluded_boundary_rule": "Camera times within 110ms of either trajectory endpoint excluded before train/test split",
+  "rotation_change_deg": 0.19497711782639696,
+  "translation_change_mm": 4.094716465058888,
+  "remaining_limitations": "Fixed factory intrinsics; no rolling-shutter or clock-drift fit; detected appearance centers are not manually annotated sphere centers. Independent recordings give different offsets and extrinsics.",
+  "mocap_timestamp_offset_ms": -26.00895353419544,
+  "default_activation_authorization": "Explicit user authorization 2026-12-03"
 }
