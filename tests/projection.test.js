@@ -5,6 +5,7 @@ const vm = require("node:vm");
 const code = fs.readFileSync("web/app.js", "utf8");
 const labels = [];
 const positions = [];
+const radii = [];
 let dots = 0;
 const context = {
   S: {status:{rigids:[{id:0,name:"head"},{id:7,name:"三角铁"}]}},
@@ -14,7 +15,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext(code.slice(code.indexOf("function displayOnlyRigid("), code.indexOf("function drawLiveOverlay(")), context);
 const canvas = new Proxy({
-  arc: (x,y) => { dots++; positions.push([x,y]); }, fillText: (text) => labels.push(text),
+  arc: (x,y,radius) => { dots++; positions.push([x,y]); radii.push(radius); }, fillText: (text) => labels.push(text),
 }, {get: (object,key) => object[key] || (() => {})});
 const identity = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
 const params = {head_rigid:0,handeye:{T_cam0_head:identity},cameras:{"0":{
@@ -27,6 +28,13 @@ context.drawProjectionOn(canvas,0,{"0":head,"7":helper},[],params);
 assert.deepEqual(labels,["三角铁 P1","三角铁 P2","三角铁 P3"]);
 assert.equal(dots,3,"Project only the three measured markers, not the rigid origin");
 assert.deepEqual(positions,[[234,150],[246,150],[240,156]]);
+assert.deepEqual(radii,[2,2,2],"Measured rigid marker sizes must remain unchanged");
+radii.length=0;
+context.drawProjectionOn(canvas,0,{"0":head},[{name:"left",bones:[
+  {id:0,name:"wrist",p:[0,0,1000]},
+  {id:1,name:"index1",p:[30,0,1000]},
+]}],params);
+assert.deepEqual(radii,[2 / 3,2.6 / 3],"Shared preview/replay hand dots must be one third of their original size");
 labels.length=0; dots=0;
 context.drawProjectionOn(canvas,0,{"0":head,"7":{...helper,track:false}},[],params);
 assert.equal(labels.length,3,"Measured markers remain visible even when rigid pose solving is lost");
